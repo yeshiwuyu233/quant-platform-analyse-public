@@ -1,0 +1,62 @@
+{% macro _pk_date(value) %}{{ value[:4] ~ '/' ~ value[4:6] ~ '/' ~ value[6:] if value and value|length == 8 else (value or '—') }}{% endmacro %}
+{% set _pk_sub = {'renaissance': '全市场六状态', 'enlightenment': '中证1000三层六状态'} %}
+{% set _pk_keys = comparisons.keys()|list %}
+{% set _pk_agree = none %}
+{% if latest_comparison and _pk_keys|length == 2 %}
+    {% set _d0 = latest_comparison.decisions.get(_pk_keys[0]) %}
+    {% set _d1 = latest_comparison.decisions.get(_pk_keys[1]) %}
+    {% if _d0 and _d1 and _d0.direction and _d1.direction %}
+        {% set _pk_agree = (_d0.direction == _d1.direction) %}
+    {% endif %}
+{% endif %}
+
+<section class="pk-signal-grid mb-4" aria-label="日频策略信号">
+    {% for key, name in comparisons.items() %}
+    {% set decision = latest_comparison.decisions[key] if latest_comparison else none %}
+    {% set has_signal = decision and decision.state_id is not none %}
+    {% set dir_cls = 'is-long' if (has_signal and decision.direction > 0) else ('is-short' if (has_signal and decision.direction < 0) else 'is-flat') %}
+    <article class="bento-card pk-signal-card pk-series-{{ key }}" data-strategy="{{ key }}">
+        <div class="pk-signal-head">
+            <div class="pk-brand">
+                <span class="pk-swatch-dot" aria-hidden="true"></span>
+                <div class="pk-brand-text">
+                    <h2 class="bento-title pk-brand-title">{{ name }}</h2>
+                    {% if _pk_sub.get(key) %}<span class="pk-brand-sub">{{ _pk_sub[key] }}</span>{% endif %}
+                </div>
+            </div>
+            {% if latest_comparison %}
+            <span class="pk-date-chip">{{ _pk_date(latest_comparison.signal_date) }} → {{ _pk_date(latest_comparison.trade_date) }}</span>
+            {% endif %}
+        </div>
+
+        {% if has_signal %}
+        <div class="pk-signal-stage {{ dir_cls }}">
+            <span class="timing-hero-pill pk-hero-pill {{ dir_cls }}">
+                {{ decision.position }}<span class="pk-pill-sep" aria-hidden="true">·</span>{{ '%+.2f'|format(decision.exposure) }}×
+            </span>
+            <div class="pk-signal-copy">
+                <div class="timing-signal-state">状态 {{ decision.state_id }} · {{ decision.market_state }}</div>
+                <div class="timing-signal-reason">{{ decision.state_reason }}</div>
+            </div>
+        </div>
+        <div class="pk-signal-foot">
+            <span class="pk-audit-badge {{ 'is-verified' if latest_comparison.verified else 'is-replay' }}">
+                <span class="pk-status-dot" aria-hidden="true"></span>
+                {{ '已盘前留痕' if latest_comparison.verified else '历史信号回放' }}
+            </span>
+            {% if _pk_agree is sameas true %}
+            <span class="pk-consensus-chip is-same">同向共振</span>
+            {% elif _pk_agree is sameas false %}
+            <span class="pk-consensus-chip is-split">当前分歧</span>
+            {% else %}
+            <span class="pk-meta-micro">000852 日频</span>
+            {% endif %}
+        </div>
+        {% else %}
+        <div class="pk-signal-empty">
+            {{ '策略数据暂不可用' if comparison_error else (decision.market_state if decision else '等待信号数据') }}
+        </div>
+        {% endif %}
+    </article>
+    {% endfor %}
+</section>

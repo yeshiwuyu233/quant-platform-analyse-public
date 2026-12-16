@@ -115,11 +115,25 @@ class ChartTimeRangeController {
         all.sort();
         this.minimum = all[0];
         this.maximum = all[all.length - 1];
+        const isTouch = typeof window !== 'undefined' && (
+            (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+            (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0)
+        );
         chart.setOption({
             grid: {bottom: 66},
             dataZoom: [
-                {id: 'time-window-inside', type: 'inside', xAxisIndex: 0, start: 0, end: 100, filterMode: 'filter', zoomOnMouseWheel: 'ctrl'},
-                {id: 'time-window-slider', type: 'slider', xAxisIndex: 0, start: 0, end: 100, filterMode: 'filter', bottom: 8, height: 20}
+                {
+                    id: 'time-window-inside',
+                    type: 'inside',
+                    xAxisIndex: 0,
+                    start: 0,
+                    end: 100,
+                    filterMode: 'filter',
+                    zoomOnMouseWheel: 'ctrl',
+                    disabled: isTouch,
+                    preventDefaultMouseMove: false,
+                },
+                {id: 'time-window-slider', type: 'slider', xAxisIndex: 0, start: 0, end: 100, filterMode: 'filter', bottom: 8, height: 22}
             ]
         }, {replaceMerge: ['dataZoom']});
         chart.on('datazoom', () => {

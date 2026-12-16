@@ -10,16 +10,16 @@ import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
-from functools import wraps
+from functools import lru_cache, wraps
 from typing import Any, Optional
 
 import numpy as np
 import pandas as pd
 
 try:
-    from .report_paths import glob_reports, latest_report, resolve_report
+    from .report_paths import glob_reports, latest_report, resolve_report, full_report_date, report_date_prefix
 except Exception:
-    from report_paths import glob_reports, latest_report, resolve_report
+    from report_paths import glob_reports, latest_report, resolve_report, full_report_date, report_date_prefix
 
 try:
     from . import db_service as market_db
@@ -199,9 +199,13 @@ def _to_scalar(v):
 
 
 def _mmdd_label(mmdd):
-    if not mmdd or len(mmdd) != 4:
+    if not mmdd:
         return mmdd
-    return f"{mmdd[:2]}/{mmdd[2:]}"
+    if len(mmdd) == 8:
+        return f"{mmdd[:4]}/{mmdd[4:6]}/{mmdd[6:]}"
+    if len(mmdd) == 4:
+        return f"{mmdd[:2]}/{mmdd[2:]}"
+    return mmdd
 
 
 def _xlsx_to_json(path):
@@ -237,7 +241,7 @@ def _read_tracking_from_xlsx(path):
 
     date_val = v(_COL["date"])
     full = str(int(float(date_val))) if date_val is not None else ""
-    date_str = full[4:] if len(full) >= 8 else full
+    date_str = full
 
     return {
         "date_raw": date_str,
@@ -323,7 +327,7 @@ def get_available_dates() -> list[str]:
         return db_dates
 
     try:
-        return market_store.list_legacy_dates()
+        return market_store.list_full_dates()
     except Exception:
         return []
 
@@ -335,10 +339,11 @@ def get_latest_tracking() -> Optional[dict[str, Any]]:
 
 @ttl_cache(60)
 def get_tracking_data(date: str) -> Optional[dict[str, Any]]:
-    exact = resolve_report(f"{date}量化复盘报告.xlsx")
+    prefix = report_date_prefix(date)
+    exact = resolve_report(f"{prefix}量化复盘报告.xlsx")
     if os.path.exists(exact):
         return _read_tracking_from_path(exact)
-    files = glob_reports(f"*{date}*量化复盘报告*")
+    files = glob_reports(f"*{prefix}*量化复盘报告*")
     if files:
         return _read_tracking_from_path(max(files, key=os.path.getmtime))
     return None
@@ -349,11 +354,12 @@ def get_backtest_sheets(date: Optional[str] = None) -> dict[str, Any]:
     """读取指定日期的复盘报告。date=None 则取最新。"""
     path = None
     if date:
-        exact = resolve_report(f"{date}量化复盘报告.xlsx")
+        prefix = report_date_prefix(date)
+        exact = resolve_report(f"{prefix}量化复盘报告.xlsx")
         if os.path.exists(exact):
             path = exact
         else:
-            files = glob_reports(f"*{date}*量化复盘报告*")
+            files = glob_reports(f"*{prefix}*量化复盘报告*")
             if files:
                 path = max(files, key=os.path.getmtime)
     if not path:
@@ -380,11 +386,11 @@ def get_backtest_sheets(date: Optional[str] = None) -> dict[str, Any]:
 
 @ttl_cache(60)
 def get_available_weekly_dates() -> list[str]:
-    """返回所有礼拜攻势报告对应的 MMDD 日期列表。"""
+    """返回所有礼拜攻势报告对应的 YYYYMMDD 日期列表。"""
     dates: set[str] = set()
     for f in glob_reports("*的选股策略礼拜攻势.xlsx"):
-        d = os.path.basename(f)[:4]
-        if d.isdigit():
+        d = full_report_date(f)
+        if d:
             dates.add(d)
     return sorted(dates)
 
@@ -423,7 +429,12 @@ def get_weekly_trend_data() -> list[dict[str, Any]]:
     if os.path.exists(cache_path):
         try:
             with open(cache_path, 'r', encoding='utf-8') as f:
-                return json.load(f)
+                records = json.load(f)
+            for record in records:
+                if len(str(record.get('date_raw', ''))) == 4:
+                    record['date_raw'] = '2026' + record['date_raw']
+                    record['date'] = _mmdd_label(record['date_raw'])
+            return records
         except Exception:
             pass
 
@@ -431,9 +442,8 @@ def get_weekly_trend_data() -> list[dict[str, Any]]:
     records = []
     files = sorted(glob_reports("*的选股策略礼拜攻势.json"))
     for f in files:
-        base = os.path.basename(f)
-        mmdd = base[:4]
-        if not mmdd.isdigit():
+        full_date = full_report_date(f)
+        if not full_date:
             continue
         try:
             with open(f, 'r', encoding='utf-8') as jf:
@@ -444,12 +454,12 @@ def get_weekly_trend_data() -> list[dict[str, Any]]:
         if 'standard' in data:
             std_summary = data.get('standard', {}).get('summary', [])
             if std_summary:
-                records.append(_extract_trend_record(mmdd, std_summary))
+                records.append(_extract_trend_record(full_date, std_summary))
         else:
             summary = data.get("整体回报总结")
             if not summary or not summary.get("rows"):
                 continue
-            records.append(_extract_trend_record(mmdd, summary["rows"]))
+            records.append(_extract_trend_record(full_date, summary["rows"]))
 
     return records
 
@@ -458,7 +468,7 @@ def get_weekly_trend_data() -> list[dict[str, Any]]:
 def get_weekly_data(date: Optional[str] = None) -> dict[str, Any]:
     path = None
     if date:
-        exact = resolve_report(f"{date}的选股策略礼拜攻势.xlsx")
+        exact = resolve_report(f"{report_date_prefix(date)}的选股策略礼拜攻势.xlsx")
         if os.path.exists(exact):
             path = exact
     if not path:
@@ -482,6 +492,38 @@ def get_weekly_data(date: Optional[str] = None) -> dict[str, Any]:
         if t:
             sheets[name] = t
     return sheets
+
+
+@lru_cache(maxsize=3)
+def _weekly_open_orders(path, version):
+    with open(path, encoding="utf-8") as stream:
+        report = json.load(stream)
+    cohorts = {}
+    for order in report.get("orders", []):
+        if order["phase"] != "open":
+            continue
+        shares = order["filled"]
+        mark = order.get("session_close")
+        pnl = round(shares * (mark - order["price"]) - order["fee"], 2) if shares and mark else None
+        if not shares and order.get("reason") in {
+            "limit_up", "suspended", "liquidity_cap", "board_lot_cash_or_liquidity"
+        }:
+            pnl = 0.0
+        cohorts.setdefault(order["signal_date"], {})[order["code"]] = {
+            "filled": shares, "reason": order.get("reason"), "pnl": pnl,
+        }
+    return cohorts
+
+
+def weekly_open_orders(date):
+    groups = {}
+    for group, file in (("standard", "stock-standard"), ("top_industries", "stock"), ("cold_industry", "stock-cold")):
+        path = os.path.join(PROJECT_ROOT, "reports", "execution_backtest", file + ".json")
+        try:
+            groups[group] = _weekly_open_orders(path, os.stat(path).st_mtime_ns).get(_full_trade_date(date), {})
+        except FileNotFoundError:
+            groups[group] = {}
+    return groups
 
 
 def extract_weekly_view(report, strategy='standard'):
@@ -527,7 +569,8 @@ def _normalize_weekly_report_counts(report):
                 continue
             details = (matches[0] or {}).get('rows', [])
             selected = len(details)
-            valid = sum(_parse_pct(stock.get(f'T+{available}回报')) is not None for stock in details) if available else 0
+            valid = sum(all(_parse_pct(stock.get(f'T+{day}回报')) is not None
+                            for day in range(1, available + 1)) for stock in details) if available else 0
             old_selected = row.get('入选股票数')
             if old_selected != selected:
                 corrections.append({'section': section_name, 'group': group, 'reported': old_selected, 'selected': selected, 'valid': valid})
@@ -616,8 +659,8 @@ def _pct_value(v: Optional[float]) -> Optional[float]:
     return round(v * 100.0, 4) if v is not None else None
 
 
-def _index_close(index_by_date: dict[str, dict[str, Any]], mmdd: str) -> Optional[float]:
-    row = index_by_date.get(f"2026{mmdd}")
+def _index_close(index_by_date: dict[str, dict[str, Any]], full_date: str) -> Optional[float]:
+    row = index_by_date.get(full_date)
     if not row:
         return None
     try:
@@ -625,6 +668,36 @@ def _index_close(index_by_date: dict[str, dict[str, Any]], mmdd: str) -> Optiona
     except Exception:
         return None
     return close if close > 0 else None
+
+
+def _index_open(index_by_date: dict[str, dict[str, Any]], full_date: str) -> Optional[float]:
+    row = index_by_date.get(full_date)
+    if not row:
+        return None
+    try:
+        opening = float(row.get('open'))
+    except Exception:
+        return None
+    return opening if opening > 0 else None
+
+
+def _index_entry_price(
+    index_by_date: dict[str, dict[str, Any]],
+    date_sequence: list[str],
+    signal_pos: int,
+) -> tuple[Optional[float], bool]:
+    """Return executable entry price for a post-close signal on ``signal_pos``.
+
+    Signals are generated after the close of day T, so the earliest executable
+    price is the T+1 opening price (excluding the unavailable T close -> T+1 open
+    overnight gap). Returns ``(price, used_next_open)``. Falls back to day T
+    close only when historical fixture rows omit ``open``.
+    """
+    if signal_pos + 1 < len(date_sequence):
+        next_open = _index_open(index_by_date, date_sequence[signal_pos + 1])
+        if next_open is not None:
+            return next_open, True
+    return _index_close(index_by_date, date_sequence[signal_pos]), False
 
 
 def _build_index_sleeve_nav(
@@ -667,13 +740,17 @@ def _build_index_sleeve_nav(
             if pos not in sleeve_allocations:
                 sleeve_allocations[pos] = sleeve_weight * nav
 
-            start_close = _index_close(index_by_date, date_sequence[pos])
-            prev_close = _index_close(index_by_date, date_sequence[i - 1])
+            entry_price, used_next_open = _index_entry_price(index_by_date, date_sequence, pos)
             today_close = _index_close(index_by_date, today)
-            if start_close and prev_close and today_close:
-                prev_gross = prev_close / start_close
-                today_gross = today_close / start_close
-                pnl += sleeve_allocations[pos] * (today_gross - prev_gross)
+            if entry_price and today_close:
+                if day_offset == 1 and used_next_open:
+                    prev_gross = 1.0
+                else:
+                    prev_close = _index_close(index_by_date, date_sequence[i - 1])
+                    prev_gross = (prev_close / entry_price) if prev_close else None
+                if prev_gross is not None:
+                    today_gross = today_close / entry_price
+                    pnl += sleeve_allocations[pos] * (today_gross - prev_gross)
 
         nav += pnl
 
@@ -720,8 +797,8 @@ def _average_gross_path(rows: list[dict[str, Any]], hold_days: int = 5) -> list[
         for day in range(1, hold_days + 1):
             ret = _parse_pct(row.get(f'T+{day}回报'))
             if ret is None:
-                path.append(None)
-                continue
+                path.extend([None] * (hold_days - day + 1))
+                break
             gross *= 1.0 + ret / 100.0
             path.append(gross)
             has_value = True
@@ -830,11 +907,16 @@ def _build_strategy_sleeve_nav(
                 continue
             idx = day_offset - 1
             index_delta = None
-            start_close = _index_close(index_by_date, date_sequence[sleeve['start_pos']])
-            prev_close = _index_close(index_by_date, yesterday)
+            entry_price, used_next_open = _index_entry_price(index_by_date, date_sequence, sleeve['start_pos'])
             today_close = _index_close(index_by_date, today)
-            if start_close and prev_close and today_close:
-                index_delta = today_close / start_close - prev_close / start_close
+            if entry_price and today_close:
+                if day_offset == 1 and used_next_open:
+                    prev_gross = 1.0
+                else:
+                    prev_close = _index_close(index_by_date, yesterday)
+                    prev_gross = (prev_close / entry_price) if prev_close else None
+                if prev_gross is not None:
+                    index_delta = today_close / entry_price - prev_gross
 
             prev_idx = idx - 1
 
@@ -975,18 +1057,10 @@ def _build_weekly_strategy_history(
             end_idx = date_pos[mmdd] + 5
             if end_idx < len(date_sequence):
                 strategy_exit_date = date_sequence[end_idx]
-                start_key = f"2026{mmdd}"
-                end_key = f"2026{strategy_exit_date}"
-                start_row = index_by_date.get(start_key)
-                end_row = index_by_date.get(end_key)
-                if start_row and end_row:
-                    try:
-                        start_close = float(start_row.get('close'))
-                        end_close = float(end_row.get('close'))
-                        if start_close:
-                            csi1000_ret = end_close / start_close - 1.0
-                    except Exception:
-                        csi1000_ret = None
+                entry_price, _ = _index_entry_price(index_by_date, date_sequence, date_pos[mmdd])
+                end_close = _index_close(index_by_date, strategy_exit_date)
+                if entry_price and end_close:
+                    csi1000_ret = end_close / entry_price - 1.0
                 nav_tuple = csi1000_sleeve_nav.get(date_sequence[end_idx])
                 if nav_tuple is not None:
                     csi1000_nav, csi1000_drawdown = nav_tuple
@@ -1019,6 +1093,7 @@ def _build_weekly_strategy_history(
             **{key: value for key, value in _market_timing_signal(gt1_count, prediction_accuracy).items() if key != 'direction'},
             'stock_position': '做多100%' if stock_long else '空仓',
             'futures_position': (f'做多{futures_weight * 100:g}%' if futures_weight > 0 else (f'做空{-futures_weight * 100:g}%' if futures_weight < 0 else '空仓')),
+            'futures_exposure': futures_weight,
             'passes_filter': passes_filter,
             'top_count': top_count,
             'cold_count': cold_count,
@@ -1078,24 +1153,46 @@ def get_history_index_trend(records: list[dict[str, Any]]) -> dict[str, list[Opt
 
 
 @_timing_input_cached
-def _read_previous_prediction_accuracy() -> dict[str, float]:
+def _read_previous_prediction_accuracy(sessions: tuple[str, ...] = ()) -> dict[str, float]:
     """Read accuracy known at each signal close from that day's daily review."""
     accuracy_by_date = {}
+    previous = dict(zip(sessions[1:], sessions))
     for path in glob_reports("*量化复盘报告.json"):
-        mmdd = os.path.basename(path)[:4]
-        if not mmdd.isdigit():
+        full_date = full_report_date(path)
+        if not full_date:
             continue
         try:
             with open(path, encoding="utf-8") as f:
                 entry = (json.load(f).get("history_entry") or {})
-            if str(entry.get("date_raw", ""))[-4:] != mmdd or not entry.get("prev_date"):
+            if str(entry.get("date_raw", "")) != full_date or not entry.get("prev_date"):
+                continue
+            if full_date in previous and _full_trade_date(entry["prev_date"]) != previous[full_date]:
                 continue
             accuracy = float(entry["all_pct"])
             if 0 <= accuracy <= 100:
-                accuracy_by_date[mmdd] = accuracy
+                accuracy_by_date[full_date] = accuracy
         except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
             continue
     return accuracy_by_date
+
+
+def get_daily_timing_signals(dates, sessions, settings):
+    """Classify prior-session inputs for IM without depending on spot-index marks."""
+    accuracy_by_date = _read_previous_prediction_accuracy(tuple(sessions))
+    for signal_date, trade_date in zip(dates, dates[1:]):
+        count = _count_qualified_stocks(signal_date)
+        accuracy = accuracy_by_date.get(signal_date)
+        # The accuracy extremes take precedence over the stock-count rule.
+        decision = _market_timing_signal(count, accuracy, settings=settings) if accuracy is not None else {
+            "state_id": None, "market_state": "数据不足", "state_reason": "缺少前日准确率",
+        }
+        state = decision["state_id"]
+        yield dict(
+            signal_date=signal_date, trade_date=trade_date, planned_exit=trade_date,
+            state_id=state, market_state=decision["market_state"], state_reason=decision["state_reason"],
+            direction=settings["states"][str(state)]["direction"] if state else None,
+            gt1_count=count, prediction_accuracy=accuracy,
+        )
 
 
 @ttl_cache(120, strategy_dependent=True)
@@ -1103,12 +1200,12 @@ def get_weekly_strategy_history(min_gt1_count: int = 60) -> list[dict[str, Any]]
     files = sorted(glob_reports("*的选股策略礼拜攻势.json"))
     reports: list[tuple[str, dict[str, Any]]] = []
     for f in files:
-        mmdd = os.path.basename(f)[:4]
-        if not mmdd.isdigit():
+        full_date = full_report_date(f)
+        if not full_date:
             continue
         try:
             with open(f, 'r', encoding='utf-8') as jf:
-                reports.append((mmdd, _normalize_weekly_report_counts(json.load(jf))))
+                reports.append((full_date, _normalize_weekly_report_counts(json.load(jf))))
         except Exception:
             continue
     date_sequence = []
@@ -1310,6 +1407,7 @@ def get_weekly_strategy_details(today: Optional[str] = None, history=None) -> li
                'gt1_count': count, 'prediction_accuracy': accuracy,
                **{key: value for key, value in decision.items() if key != 'direction'},
                'futures_position': position if decision['state_id'] else '-',
+               'futures_exposure': decision['direction'] * decision['allocation'],
                'stock_position': ('做多100%' if decision['direction'] > 0 else '空仓') if decision['state_id'] else '-',
                'is_pending': True, 'status': '待今日行情' if trade_date == today else ('数据待补齐' if exit_date and exit_date <= today else '待五日结算')}
         for series in ('top', 'filtered_top', 'futures_timing', 'stock_timing', 'cold', 'standard', 'csi1000'):
@@ -1319,9 +1417,12 @@ def get_weekly_strategy_details(today: Optional[str] = None, history=None) -> li
     return sorted(rows, key=lambda row: row['signal_date_raw'])
 
 
+DAILY_NAV_FEE_RATE = 0.002
+
+
 @ttl_cache(120, strategy_dependent=True)
-def get_daily_index_strategy_history() -> list[dict[str, Any]]:
-    """Daily CSI1000 spot-proxy strategy: prior-day signal, same-day open-close."""
+def get_daily_index_strategy_history(daily_nav_fee: float = DAILY_NAV_FEE_RATE) -> list[dict[str, Any]]:
+    """Daily CSI1000 spot-proxy strategy: prior-day signal, same-day open-close, 0.2% daily NAV deduction."""
     if not market_db:
         return []
     try:
@@ -1377,7 +1478,8 @@ def get_daily_index_strategy_history() -> list[dict[str, Any]]:
         strategy_return = None
         if market and market["open"]:
             underlying_return = market["close"] / market["open"] - 1.0
-            strategy_return = direction * decision["allocation"] * leverage * underlying_return
+            effective_exposure = direction * decision["allocation"] * leverage
+            strategy_return = effective_exposure * underlying_return - (daily_nav_fee if effective_exposure else 0.0)
             if nav_valid:
                 nav *= 1.0 + strategy_return
                 peak = max(peak, nav)

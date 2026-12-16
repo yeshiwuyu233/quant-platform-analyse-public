@@ -130,12 +130,20 @@ def executemany(sql: str, seq: Iterable[tuple]) -> int:
 
 def get_market_dates() -> list[str]:
     rows = fetchall("SELECT trade_date FROM import_meta ORDER BY trade_date")
-    return [str(r["trade_date"]) for r in rows]
+    return sorted({"2026" + str(r["trade_date"]) if len(str(r["trade_date"])) == 4
+                   else str(r["trade_date"]) for r in rows})
+
+
+def _stored_date(trade_date: str) -> str:
+    """2026 was imported under MMDD keys; later years use full dates."""
+    value = str(trade_date)
+    return value[4:] if len(value) == 8 and value.startswith("2026") else value
 
 
 def read_market_sheet(trade_date: str) -> Optional[pd.DataFrame]:
     if not trade_date:
         return None
+    trade_date = _stored_date(trade_date)
     rows = fetchall(
         """
         SELECT code AS 代码,
@@ -156,6 +164,7 @@ def read_market_sheet(trade_date: str) -> Optional[pd.DataFrame]:
 
 
 def count_market_rows(trade_date: str) -> Optional[int]:
+    trade_date = _stored_date(trade_date)
     row = fetchone("SELECT rows_count FROM import_meta WHERE trade_date = ?", (trade_date,))
     return int(row["rows_count"]) if row else None
 
@@ -243,6 +252,7 @@ def get_cache_status() -> dict:
 
 
 def get_industries(trade_date: str) -> list[str]:
+    trade_date = _stored_date(trade_date)
     rows = fetchall(
         """
         SELECT DISTINCT industry

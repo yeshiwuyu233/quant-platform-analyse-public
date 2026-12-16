@@ -24,7 +24,7 @@ def refresh_market_cache(full_date: str, mode: str | None = None) -> int:
 
     results = import_market_xlsx.import_workbook(
         str(PROJECT_ROOT / "Whole Market.xlsx"),
-        sheet_names=[market_store.full_to_legacy(full_date)],
+        sheet_names=[market_store.full_to_legacy(full_date) if full_date.startswith("2026") else full_date],
     )
     return results[0][1]
 

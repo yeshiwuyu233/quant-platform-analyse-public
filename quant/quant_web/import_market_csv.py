@@ -23,7 +23,7 @@ def import_csv_snapshot(full_date, root=MARKET_ROOT, conn=None) -> int:
         frame = market_store.read_snapshot(full_date, root=Path(root))
         db_service.init_db(connection)
         count = import_frame(
-            connection, market_store.full_to_legacy(full_date), frame
+            connection, full_date[4:] if full_date.startswith("2026") else full_date, frame
         )
         connection.commit()
         return count
@@ -47,7 +47,7 @@ def _import_all(root: Path) -> list[tuple[str, int]]:
         for full_date in full_dates:
             frame = market_store.read_snapshot(full_date, root=root)
             count = import_frame(
-                connection, market_store.full_to_legacy(full_date), frame
+                connection, full_date[4:] if full_date.startswith("2026") else full_date, frame
             )
             results.append((full_date, count))
         connection.commit()

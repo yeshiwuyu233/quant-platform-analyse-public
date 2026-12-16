@@ -1,0 +1,387 @@
+{% extends "base.html" %}
+{% block page_title %}择时回测{% endblock %}
+{% macro label(key) -%}{{ key[:4] }}-{{ key[4:6] }}-{{ key[6:] }}{%- endmacro %}
+{% macro number(value, digits=2, suffix='') -%}
+    {% if value is not none %}{{ ('%.*f'|format(digits, value)) ~ suffix }}{% else %}—{% endif %}
+{%- endmacro %}
+{% macro signed(value, digits=2, suffix='') -%}
+    {% if value is not none %}{{ ('%+.*f'|format(digits, value)) ~ suffix }}{% else %}—{% endif %}
+{%- endmacro %}
+{% block content %}
+{% include "_timing_index_picker.html" %}
+{% set shown = [pool] if pool else pools.keys() %}
+
+<div id="constituentScreen" data-chart-range-group="constituent-timing" data-time-axis="交易日">
+
+{% if pool %}
+{% set item = summary.get(pool) if summary else none %}
+{# ── Bento Row 1: 左侧最新信号 Spotlight + 右侧 2x2 核心绩效 KPI ── #}
+<div class="row g-3 g-lg-4 mb-4">
+    <div class="col-lg-5">
+        <section class="bento-card timing-spotlight">
+            <div class="bento-card-head">
+                <div>
+                    <div class="bento-kicker">
+                        {{ '三层六状态择时（G+C+胜率）' if pool == '000852' else '成份股六状态择时' }} · 杠杆 {{ '%g'|format(config.daily_leverage) }}x
+                    </div>
+                    <h1 class="bento-title">{{ pools[pool][0] }}日频择时回测</h1>
+                </div>
+                <span class="timing-contract-chip">{{ pool }} 指数口径</span>
+            </div>
+
+            {% if latest_row %}
+            {% set lr = latest_row.row %}
+            {% set lrun = latest_row.run %}
+            {% set ldir = lrun.decision.direction if lrun.decision else 0 %}
+            <div class="timing-signal-stage">
+                <div class="timing-signal-meta">
+                    <span class="timing-status-tag{{ ' is-pending' if lrun.pending else '' }}">
+                        {{ '下一交易日信号' if lrun.pending else '最新已结算信号' }}
+                    </span>
+                    <span class="timing-signal-dates">{{ lr.signal_date }} → {{ lr.date }}</span>
+                </div>
+                <div class="timing-signal-main">
+                    <span class="timing-hero-pill {{ 'is-long' if ldir > 0 else ('is-short' if ldir < 0 else 'is-flat') }}">
+                        {{ lrun.position }}
+                    </span>
+                    <div class="timing-signal-state">
+                        {% if lrun.decision.state_id %}状态 {{ lrun.decision.state_id }} · {% endif %}{{ lrun.decision.market_state }}
+                    </div>
+                </div>
+                <p class="timing-signal-reason mb-0">
+                    {% if lrun.selected and lrun.selected.covered %}入选 {{ lrun.selected.count }} 只{% endif %}
+                    {% if lr.market_count is not none and pool == '000852' %} · 全市场 {{ lr.market_count }} 只{% endif %}
+                    {% if lrun.accuracy is not none %} · 已结算胜率 {{ number(lrun.accuracy, 2, '%') }}{% endif %}
+                    {% if lrun.decision.state_reason %} · {{ lrun.decision.state_reason }}{% endif %}
+                </p>
+            </div>
+            {% else %}
+            <div class="timing-signal-stage">
+                <p class="text-body-secondary small mb-0">待连续两期成份股筛选数据齐备后生成交易信号。</p>
+            </div>
+            {% endif %}
+
+            <div class="timing-spotlight-foot">
+                {% if pool == '000852' %}
+                <a href="{{ url_for('execution_history', mode='im-daily') }}" class="bento-chip-link">IM 成交模拟 →</a>
+                {% endif %}
+                <a href="{{ url_for('user_strategy_settings') }}" class="bento-chip-link">杠杆设置 →</a>
+                {% if rows %}
+                <a href="#selectedStocks" class="bento-chip-link">入选股明细 ↓</a>
+                {% endif %}
+            </div>
+        </section>
+    </div>
+
+    <div class="col-lg-7">
+        <div class="timing-kpi-grid">
+            <div class="bento-card timing-kpi-card is-highlight">
+                <div class="timing-kpi-head">
+                    <span class="timing-kpi-label">累计收益率</span>
+                    <span class="timing-kpi-tag">指数开收盘 · 日扣 0.2%</span>
+                </div>
+                <div class="timing-kpi-val {{ 'is-pos' if item and item.spot_return_pct is not none and item.spot_return_pct > 0 else ('is-neg' if item and item.spot_return_pct is not none and item.spot_return_pct < 0 else '') }}">
+                    {{ signed(item.spot_return_pct, 2, '%') if item else '—' }}
+                </div>
+                <div class="timing-kpi-sub">
+                    最新净值：<strong>{{ number(item.latest_nav, 4) if item else '—' }}</strong>
+                </div>
+            </div>
+
+            <div class="bento-card timing-kpi-card">
+                <div class="timing-kpi-head">
+                    <span class="timing-kpi-label">最大回撤</span>
+                    <span class="timing-kpi-tag">历史高点起算</span>
+                </div>
+                <div class="timing-kpi-val is-neg">
+                    {{ number(item.spot_max_drawdown_pct, 2, '%') if item else '—' }}
+                </div>
+                <div class="timing-kpi-sub">
+                    已结算交易日：<strong>{{ item.trade_days if item else 0 }} 天</strong>
+                </div>
+            </div>
+
+            <div class="bento-card timing-kpi-card">
+                <div class="timing-kpi-head">
+                    <span class="timing-kpi-label">日度交易胜率</span>
+                    <span class="timing-kpi-tag">盈利天 / 持仓天</span>
+                </div>
+                <div class="timing-kpi-val">
+                    {{ number(item.win_rate_pct, 2, '%') if item else '—' }}
+                </div>
+                <div class="timing-kpi-sub">
+                    盈利天数：<strong>{{ item.win_days if item else 0 }} / {{ item.active_days if item else 0 }}</strong>
+                </div>
+            </div>
+
+            <div class="bento-card timing-kpi-card">
+                <div class="timing-kpi-head">
+                    <span class="timing-kpi-label">样本覆盖与质量</span>
+                    <span class="timing-kpi-tag">{{ item.trade_days if item else 0 }} 交易日</span>
+                </div>
+                <div class="timing-kpi-val">
+                    {% if item and item.median_covered is not none %}{{ item.median_covered }}<span class="timing-kpi-denom">/{{ pools[pool][1] }}</span>{% else %}—{% endif %}
+                </div>
+                <div class="timing-kpi-sub">
+                    小样本 (&lt;10只)：<strong>{{ item.small_sample_days if item else 0 }}/{{ item.trade_days if item else 0 }}</strong> · 科创板 {{ item.star_board_covered if item else 0 }}/{{ item.star_board_total if item else 0 }}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+{% else %}
+{# ── 三指数对比模式顶部汇总 Bento 卡 ── #}
+<section class="bento-card mb-4">
+    <div class="bento-card-head">
+        <div>
+            <div class="bento-kicker">跨指数对照 · 杠杆 {{ '%g'|format(config.daily_leverage) }}x</div>
+            <h1 class="bento-title">三指数日频择时对比</h1>
+        </div>
+        <span class="bento-sub-note">中证1000采用新版三层六状态 · 300/500沿用六状态</span>
+    </div>
+    {% if summary %}
+    <div class="table-responsive">
+        <table class="table table-hover align-middle text-nowrap mb-0">
+            <thead><tr>
+                <th scope="col">指数</th>
+                <th scope="col">规则版本</th>
+                <th scope="col">累计收益率</th>
+                <th scope="col">最大回撤</th>
+                <th scope="col">最新净值</th>
+                <th scope="col">日度胜率</th>
+                <th scope="col">小样本天 (&lt;10只)</th>
+                <th scope="col">成份覆盖 (科创板)</th>
+            </tr></thead>
+            <tbody>
+                {% for key in shown %}
+                {% set item = summary.get(key) %}
+                {% if item %}
+                <tr>
+                    <th scope="row">
+                        <a class="date-link" href="{{ url_for('timing_backtest', pool=key) }}">{{ pools[key][0] }} <small class="text-body-secondary">{{ key }}</small></a>
+                    </th>
+                    <td><span class="timing-bento-tag{{ ' is-featured' if key == '000852' else '' }}">{{ '三层六状态' if key == '000852' else '六状态' }}</span></td>
+                    <td class="{{ 'timing-num-pos' if item.spot_return_pct is not none and item.spot_return_pct > 0 else ('timing-num-neg' if item.spot_return_pct is not none and item.spot_return_pct < 0 else '') }}">
+                        <strong>{{ signed(item.spot_return_pct, 2, '%') }}</strong>
+                    </td>
+                    <td>{{ number(item.spot_max_drawdown_pct, 2, '%') }}</td>
+                    <td>{{ number(item.latest_nav, 4) }}</td>
+                    <td>{{ number(item.win_rate_pct, 2, '%') }} <small class="text-body-secondary">({{ item.win_days }}/{{ item.active_days }})</small></td>
+                    <td>{{ item.small_sample_days }}/{{ item.trade_days }}</td>
+                    <td>{{ item.median_covered if item.median_covered is not none else '—' }}/{{ pools[key][1] }} <small class="text-body-secondary">(科创板 {{ item.star_board_covered }}/{{ item.star_board_total }})</small></td>
+                </tr>
+                {% endif %}
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</section>
+{% endif %}
+
+{# ── Bento Row 2: 净值与回撤图表主卡 ── #}
+<section class="bento-card mb-4">
+    <div class="bento-card-head flex-wrap">
+        <div>
+            <div class="bento-kicker">累计净值与回撤轨迹</div>
+            <h2 class="bento-title">策略净值与回撤</h2>
+        </div>
+        <details class="timing-note-fold">
+            <summary>计算口径说明</summary>
+            <div class="timing-note-body">
+                {% if pool == '000852' %}
+                <p class="mb-1"><strong>中证1000（000852）三层六状态规则（终极版）：</strong>第一层按信号日中证1000入选股数判定系统性暴跌（&lt;8只，做空100%）或暴涨（&gt;32只，做多100%）；第二层对中间区间（8~32只）按全市场入选股数判定超跌反弹（≤60只，做多80%）或超涨回调（≥150只，做空100%）；第三层对剩余交易日（全市场 61~149只）按中证1000已结算胜率判定下行（&lt;40%，做空50%）或上行（≥40%，做多50%）。</p>
+                {% elif not pool %}
+                <p class="mb-1">中证1000（000852）采用新版三层六状态规则（G列 + 全市场C列 + 胜率）；沪深300（000300）与中证500（000905）沿用原版成份股六状态规则。点击图例可自由切换显示或隐藏基准虚线。</p>
+                {% else %}
+                <p class="mb-1">用所选指数成份股已结算胜率与全市场合格股数决定次日仓位，基准虚线为原版全市场信号在同一指数与期间上的回放。</p>
+                {% endif %}
+                <p class="mb-0">本页按现货指数次日开盘至收盘涨跌与杠杆参数（{{ '%g'|format(config.daily_leverage) }}x）逐日复利，<strong>每个持仓交易日从净值固定扣除 0.2%</strong>（打包覆盖综合交易成本，空仓日不扣，不额外叠加滑点、基点与期货基差）；历史源表已接入除权除息校正，上游不含科创板。</p>
+            </div>
+        </details>
+    </div>
+
+    {% if history %}
+    <div>
+        <div class="timing-chart-label">累计净值</div>
+        <div id="constituentNavChart" style="height:380px" role="img" aria-label="成份股择时和原版基准的累计净值"></div>
+    </div>
+    <div class="pt-2 border-top">
+        <div class="timing-chart-label">动态回撤</div>
+        <div id="constituentDrawdownChart" style="height:280px" role="img" aria-label="成份股择时和原版基准的回撤"></div>
+    </div>
+    {% else %}
+    <p class="text-body-secondary mb-0">待两期连续的成份股筛选数据齐备后开始回测。</p>
+    {% endif %}
+</section>
+
+{# ── Bento Row 3: 可视化规则卡片（可折叠） ── #}
+<details class="bento-card timing-fold-card mb-4" id="constituentTimingRules">
+    <summary class="timing-fold-summary">
+        <div>
+            <div class="bento-kicker">策略说明</div>
+            <strong class="timing-fold-title">全部筛选与交易条件</strong>
+        </div>
+        <span class="timing-fold-hint">展开查看规则</span>
+    </summary>
+    <div class="timing-fold-content">
+        {% if pool == '000852' or not pool %}
+        <div class="timing-rule-section mb-3">
+            <div class="d-flex align-items-center justify-content-between mb-2">
+                <strong class="small">中证1000三层六状态按顺序匹配（G列 + 全市场C列 + 胜率）</strong>
+                <a class="date-link small" href="{{ url_for('user_strategy_settings') }}">杠杆设置 →</a>
+            </div>
+            <div class="timing-rule-list">
+                {% for rule in csi1000_rules %}
+                <div class="timing-rule-item {{ 'is-long' if rule.direction > 0 else 'is-short' }}">
+                    <span class="timing-rule-num">{{ rule.id }}</span>
+                    <div class="timing-rule-main">
+                        <div class="timing-rule-name">{{ rule.name }}</div>
+                        <div class="timing-rule-cond">{{ rule.condition }}</div>
+                    </div>
+                    <span class="timing-dir-pill {{ 'is-long' if rule.direction > 0 else 'is-short' }}">{{ rule.position }}</span>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        {% if pool != '000852' %}
+        <div class="timing-rule-section mb-3">
+            <div class="d-flex align-items-center justify-content-between mb-2">
+                <strong class="small">{% if not pool %}沪深300 / 中证500 {% endif %}六状态按顺序匹配</strong>
+                <a class="date-link small" href="{{ url_for('user_strategy_settings') }}">策略设置 →</a>
+            </div>
+            <div class="timing-rule-list">
+                {% for rule in rules %}
+                <div class="timing-rule-item {{ 'is-long' if rule.direction > 0 else ('is-short' if rule.direction < 0 else 'is-flat') }}">
+                    <span class="timing-rule-num">{{ rule.id }}</span>
+                    <div class="timing-rule-main">
+                        <div class="timing-rule-name">{{ rule.name }}</div>
+                        <div class="timing-rule-cond">{{ '全市场' ~ rule.condition if rule.id == 3 else rule.condition }}</div>
+                    </div>
+                    <span class="timing-dir-pill {{ 'is-long' if rule.direction > 0 else ('is-short' if rule.direction < 0 else 'is-flat') }}">{{ rule.position }}</span>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <tbody>
+                    <tr><th scope="row" style="width:160px">指数股票池</th><td>{% if pool == '000852' %}信号日使用当日生效的中证1000成份名单。{% else %}信号日使用当日生效的沪深300、中证500或中证1000成份名单。{% endif %}</td></tr>
+                    <tr><th scope="row">个股入选</th><td>个股准确率严格大于 60%，且当日指标严格大于 1。两项指标齐全的个股计入覆盖数。</td></tr>
+                    <tr><th scope="row">已结算成份股胜率</th><td>前一交易日（T-1）入选股在信号日（T）收益大于或等于零的只数，除以该批次有有效收益的只数；信号日收盘后结算，用于次日（T+1）开盘交易。</td></tr>
+                    {% if pool == '000852' %}
+                    <tr><th scope="row">中证1000选股数门槛</th><td>第一层按信号日（T）收盘中证1000入选股数（&lt; 8 只暴跌做空 100%，&gt; 32 只暴涨做多 100%）；第二层在 8~32 只内按全市场入选总数判定大小盘背离（≤ 60 只超跌反弹做多 80%，≥ 150 只超涨回调做空 100%）。</td></tr>
+                    {% else %}
+                    <tr><th scope="row">选股数门槛</th><td>沪深300 / 中证500状态 3 使用信号日全市场入选总数（少于 {{ config.systemic_count }} 只）；中证1000先看自身入选股数（&lt; 8 只暴跌空 100%、&gt; 32 只暴涨多 100%），中间区间再看全市场入选数（≤ 60 只多 80%、≥ 150 只空 100%）。</td></tr>
+                    {% endif %}
+                    <tr><th scope="row">收益、净值和回撤</th><td>次日策略净收益 = 方向 × 仓位 × {{ '%g'|format(config.daily_leverage) }} ×（指数收盘 ÷ 开盘 − 1）− 0.2%（仅持仓日扣除，空仓日不扣）。净值从 1 开始逐日复利，回撤相对历史净值高点计算。</td></tr>
+                    <tr><th scope="row">缺失数据</th><td>成份股筛选快照缺失时空仓。已知批次的有效收益为零只时，胜率留空，仅凭股票数门槛触发（中证1000为状态 1~4，其余指数为状态 3），其余空仓。历史指数开收盘缺失时净值停止累计。</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</details>
+
+{# ── Bento Row 4: 逐日策略明细 ── #}
+{% if history %}
+<section class="bento-card p-0 overflow-hidden mb-4">
+    <div class="timing-table-head">
+        <div>
+            <div class="bento-kicker">历史回放流水</div>
+            <h2 class="bento-title">逐日策略明细</h2>
+        </div>
+        <span class="bento-sub-note">共 {{ history|length }} 个交易日 · 点击入选数可查当日股票</span>
+    </div>
+    <div class="table-responsive" style="max-height:520px">
+        <table class="table table-striped table-hover table-sm align-middle text-nowrap mb-0">
+            <thead class="sticky-top"><tr>
+                <th scope="col">信号日</th><th scope="col">交易日</th>{% if not pool %}<th scope="col">指数</th>{% endif %}
+                <th scope="col">成份股入选</th><th scope="col">已结算胜率</th><th scope="col">全市场入选</th>
+                <th scope="col">市场状态</th><th scope="col">方向与仓位</th><th scope="col">指数开盘</th><th scope="col">指数收盘</th>
+                <th scope="col">指数日内涨跌</th><th scope="col">策略收益</th><th scope="col">策略净值</th>
+                <th scope="col">回撤</th><th scope="col">全市场基准净值</th>
+            </tr></thead>
+            <tbody>
+                {% for row in history|reverse %}
+                {% for key in shown %}
+                {% set run = row.pools[key] %}
+                <tr data-range-date="{{ row.date_raw }}" data-trade-date="{{ row.date_raw }}"{% if run.pending %} class="timing-row-pending"{% endif %}>
+                    <th scope="row">{{ row.signal_date }}</th>
+                    <td>{{ row.date }}{% if run.status != '已结算' %}<div class="small text-warning">{{ run.status }}</div>{% endif %}</td>
+                    {% if not pool %}<td>{{ pools[key][0] }}</td>{% endif %}
+                    <td>{% if run.selected and run.selected.covered %}
+                        <a class="date-link" href="{{ url_for('timing_backtest', pool=key, date=row.signal_date_raw) }}#selectedStocks">{{ run.selected.count }}</a>
+                        <small class="d-block text-body-secondary">覆盖 {{ run.selected.covered }}/{{ pools[key][1] }}</small>
+                    {% else %}—{% endif %}</td>
+                    <td>{% if run.accuracy is not none %}
+                        {{ number(run.accuracy, 2, '%') }} <small class="text-body-secondary">({{ run.scored.wins }}/{{ run.scored.valid }})</small>{% if run.scored and run.scored.valid == 0 and ((key == '000852' and run.decision.state_id in (1, 2, 3, 4)) or (key != '000852' and run.decision.state_id == 3)) %} <span class="badge text-bg-warning">仅股票数触发</span>{% endif %}{% if run.small_sample %} <span class="badge text-bg-warning" title="前日成份股有效样本少于10只，胜率波动大">小样本</span>{% endif %}
+                    {% elif run.scored %}— <small class="text-body-secondary">({{ run.scored.wins }}/{{ run.scored.valid }})</small>{% if run.scored.valid == 0 and ((key == '000852' and run.decision.state_id in (1, 2, 3, 4)) or (key != '000852' and run.decision.state_id == 3)) %} <span class="badge text-bg-warning">仅股票数触发</span>{% endif %}{% else %}—{% endif %}</td>
+                    <td>{{ row.market_count if row.market_count is not none else '—' }}</td>
+                    <td title="{{ run.decision.state_reason }}">{% if run.decision.state_id %}{{ run.decision.state_id }} · {% endif %}{{ run.decision.market_state }}</td>
+                    <td><span class="timing-dir-pill {{ 'is-short' if run.exposure < 0 else ('is-long' if run.exposure > 0 else 'is-flat') }}">{{ run.position }}</span></td>
+                    <td>{{ number(run.open) }}</td><td>{{ number(run.close) }}</td>
+                    <td class="{{ 'timing-num-pos' if run.index_return is not none and run.index_return > 0 else ('timing-num-neg' if run.index_return is not none and run.index_return < 0 else '') }}">{{ signed(run.index_return, 2, '%') }}</td>
+                    <td class="{{ 'timing-num-pos' if run.strategy_return is not none and run.strategy_return > 0 else ('timing-num-neg' if run.strategy_return is not none and run.strategy_return < 0 else '') }}">{{ signed(run.strategy_return, 2, '%') }}</td>
+                    <td><strong>{{ number(run.nav, 4) }}</strong></td><td>{{ number(run.drawdown, 2, '%') }}</td>
+                    <td>{{ number(run.reference_nav, 4) }}</td>
+                </tr>
+                {% endfor %}
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endif %}
+
+{# ── Bento Row 5: 入选股明细 ── #}
+{% if pool and rows %}
+<section id="selectedStocks" class="bento-card p-0 overflow-hidden mb-4">
+    <div class="timing-table-head flex-wrap">
+        <div>
+            <div class="bento-kicker">信号日成份股快照</div>
+            <h2 class="bento-title">{{ pools[pool][0] }}入选明细{% if stocks is not none %} · {{ stocks|length }} 只{% endif %}</h2>
+        </div>
+        <form method="get" action="{{ url_for('timing_backtest') }}#selectedStocks" class="d-flex align-items-center gap-2">
+            <input type="hidden" name="pool" value="{{ pool }}">
+            <label for="signalDate" class="small text-body-secondary text-nowrap mb-0">信号日</label>
+            <select name="date" id="signalDate" class="form-select form-select-sm apple-month-select" onchange="this.form.submit()">
+                {% for row in rows|reverse %}<option value="{{ row.date }}"{% if row.date == date %} selected{% endif %}>{{ label(row.date) }}</option>{% endfor %}
+            </select>
+        </form>
+    </div>
+    {% if stocks %}
+    <div class="table-responsive" style="max-height:420px">
+        <table class="table table-striped table-hover table-sm text-nowrap align-middle mb-0">
+            <thead class="sticky-top"><tr><th scope="col">代码</th><th scope="col">股票</th><th scope="col">准确率</th><th scope="col">当日指标</th><th scope="col">次日收益</th></tr></thead>
+            <tbody>
+            {% for stock in stocks %}
+                <tr>
+                    <td>{{ stock.code }}</td>
+                    <td>{{ stock.name }}</td>
+                    <td>{{ number(stock.accuracy, 2, '%') }}</td>
+                    <td>{{ '%.4g'|format(stock.indicator) }}</td>
+                    <td class="{{ 'timing-num-pos' if stock.return_pct is not none and stock.return_pct > 0 else ('timing-num-neg' if stock.return_pct is not none and stock.return_pct < 0 else '') }}">{{ signed(stock.return_pct, 2, '%') }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}<p class="p-4 text-body-secondary mb-0">{{ '当前信号日暂无可用数据。' if stocks is none else '该信号日入选 0 只。' }}</p>{% endif %}
+</section>
+{% endif %}
+
+</div>
+{% endblock %}
+{% block scripts %}
+{% if history %}
+<script type="application/json" id="constituentTimingData">
+    {{ {'history': history, 'pools': pools, 'shown': ([pool] if pool else pools.keys()|list)}|tojson }}
+</script>
+<script src="{{ url_for('static', filename='constituent_timing.js') }}?v={{ static_version('constituent_timing.js') }}"></script>
+{% endif %}
+{% endblock %}

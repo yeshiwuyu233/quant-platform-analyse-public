@@ -36,14 +36,14 @@ def env_or_default(name: str, default: str) -> str:
 # ================= 基础配置 =================
 DEFAULT_DATE = env_or_default("CRAWL_DATE", datetime.now().strftime("%Y%m%d"))
 
-USERNAME = env_or_default("CRAWLER_USER", "user")
-PASSWORD = env_or_default("CRAWLER_PASS", "change-me")
+USERNAME = os.environ.get("CRAWLER_USER", "")
+PASSWORD = os.environ.get("CRAWLER_PASS", "")
 MIN_MARKET_ROWS = int(env_or_default("CRAWLER_MIN_ROWS", "4000"))
 DIRECT_IP = env_or_default("CRAWLER_DIRECT_IP", "203.0.113.10")
 DIRECT_HOST = env_or_default("CRAWLER_DIRECT_HOST", "data.example.com")
 
 # 宿主机 Chrome 渲染服务（Docker 网关地址）
-CRAWLER_SERVICE = "http://172.18.0.1:14431/fetch"
+CRAWLER_SERVICE = "http://127.0.0.1:14431/fetch"
 
 # 目标汇总文件（与 batch_backtest / batch_weekly 共用）
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

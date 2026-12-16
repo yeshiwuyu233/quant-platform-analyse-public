@@ -23,7 +23,7 @@ def import_sheet(conn, xlsx_path: str, sheet_name: str) -> int:
 
 def import_workbook(xlsx_path: str, limit_sheets: int | None = None, validate_only: bool = False, sheet_names: list[str] | None = None) -> list[tuple[str, int]]:
     xls = pd.ExcelFile(xlsx_path)
-    available = [s for s in xls.sheet_names if s.isdigit() and len(s) == 4]
+    available = [s for s in xls.sheet_names if s.isdigit() and len(s) in (4, 8)]
     if sheet_names:
         wanted = [str(s).zfill(4) for s in sheet_names]
         missing = [s for s in wanted if s not in available]

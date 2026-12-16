@@ -1,0 +1,165 @@
+{% extends "base.html" %}
+{% block page_title %}成交模拟{% endblock %}
+{% block content %}
+{% include "_comparison_cards.html" %}
+{% macro fmt_date(value) %}{{ value[:4] ~ '/' ~ value[4:6] ~ '/' ~ value[6:] if value and value|length == 8 else (value or '—') }}{% endmacro %}
+
+<section class="bento-card mb-4">
+    <div class="bento-card-head flex-wrap align-items-center">
+        <div>
+            <div class="bento-kicker">中金所实际合约回放</div>
+            <h2 class="bento-title">IM 日频成交模拟</h2>
+        </div>
+        {% if replay %}
+        <div class="pk-toolbar">
+            {% if has_forward_replay %}
+            <div class="comparison-chart-ranges" role="group" aria-label="仿真账本区间">
+                <a href="{{ url_for('execution_history', scope='forward') }}"{% if execution_scope == 'forward' %} aria-current="page"{% endif %}>
+                    样本外实盘（200万起）
+                </a>
+                <a href="{{ url_for('execution_history', scope='all') }}"{% if execution_scope != 'forward' %} aria-current="page"{% endif %}>
+                    全区间回测（200万起）
+                </a>
+            </div>
+            {% endif %}
+            <a class="bento-chip-link pk-download-btn" href="{{ url_for('execution_history', download=1, scope=execution_scope) }}">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M8 2.5v7.5m0 0-3-3m3 3 3-3M2.5 12.5h11"/>
+                </svg>
+                下载对账数据
+            </a>
+        </div>
+        {% endif %}
+    </div>
+    {% if execution_scope == 'forward' and replay %}
+    <p class="small text-body-secondary mb-0">【样本外独立账本】两套策略从样本外首日（{{ fmt_date(replay.start) }}）统一归零、各以 <strong>200 万元</strong>公平起跑，按实际盘前留痕信号与中金所合约开收盘价成交，保留保证金、整手、涨跌停与成交量约束，手续费开/平各 200 元/手。</p>
+    {% else %}
+    <p class="small text-body-secondary mb-0">【全区间历史回测】每个账户从首个共同交易日以 200 万元起算，按目标敞口换算手数。使用实际合约开收盘价，保留保证金、整手、涨跌停与成交量约束。手续费按实际成交手数计，开仓和平仓各 200 元/手，开平合计 400 元/手。</p>
+    {% endif %}
+    <div class="pk-spec-strip" aria-label="仿真参数">
+        <span class="pk-spec-chip">当前账本 <strong>{{ '样本外独立 200 万' if execution_scope == 'forward' else '全区间历史 200 万' }}</strong></span>
+        <span class="pk-spec-chip">手续费 <strong>开/平各 200 元/手</strong></span>
+        <span class="pk-spec-chip">成交价 <strong>合约实际开收盘</strong></span>
+        <span class="pk-spec-chip">风控约束 <strong>保证金 · 整手 · 涨跌停</strong></span>
+    </div>
+    {% if comparison_error %}<p class="text-body-secondary mt-3 mb-0">成交模拟数据暂不可用。</p>{% endif %}
+</section>
+
+<section class="bento-card mb-4 pk-chart-section">
+    <div class="bento-card-head flex-wrap align-items-center">
+        <div>
+            <div class="bento-kicker">{{ '样本外同一起跑线 · 200 万元起' if execution_scope == 'forward' else '账户权益对比' }}</div>
+            <h2 class="bento-title">{{ '样本外双策略成交净值' if execution_scope == 'forward' else '双策略成交净值' }}</h2>
+        </div>
+        {% if replay %}
+        <div class="pk-toolbar">
+            <span class="pk-date-chip">{{ fmt_date(replay.start) }} → {{ fmt_date(replay.end) }}</span>
+            {% if execution_scope != 'forward' %}
+            <div class="comparison-chart-ranges" role="group" aria-label="图表时间范围">
+                <button type="button" data-comparison-range="30" aria-pressed="false">近30日</button>
+                <button type="button" data-comparison-range="90" aria-pressed="false">近90日</button>
+                <button type="button" data-comparison-range="0" aria-pressed="true">全区间</button>
+            </div>
+            {% endif %}
+        </div>
+        {% endif %}
+    </div>
+
+    {% if replay %}
+    <div class="pk-kpi-pair comparison-chart-summary">
+        {% for key, name in comparisons.items() %}
+        {% set r = replay.strategies[key] %}
+        {% set ret_val = r.net_return if r.complete else none %}
+        <div class="comparison-chart-kpi pk-series-{{ key }}" data-strategy-series="{{ key }}" data-kpi-lock="{{ '0' if r.complete else '1' }}">
+            <div class="pk-kpi-head">
+                <h3 class="pk-kpi-name">
+                    <span class="pk-line-swatch {{ 'is-dashed' if loop.index0 else 'is-solid' }}" aria-hidden="true"></span>
+                    {{ name }}
+                </h3>
+                {% if r.complete %}
+                <span class="pk-nav-chip">权益 <strong data-kpi-equity>{{ '{:,.1f}'.format((1 + r.net_return) * 200) }} 万</strong></span>
+                {% endif %}
+            </div>
+            <strong class="pk-kpi-val {{ 'is-pos' if (ret_val is not none and ret_val > 0) else ('is-neg' if (ret_val is not none and ret_val < 0) else '') }}" data-kpi-ret>
+                {{ '%+.2f%%'|format(r.net_return * 100) if r.complete else '数据待补齐' }}
+            </strong>
+            <div class="pk-kpi-foot">
+                <span class="text-body-secondary" data-kpi-label>{{ '样本外累计净收益' if execution_scope == 'forward' else '全区间累计净收益' }}</span>
+                <span class="pk-kpi-mdd">最大回撤 <strong data-kpi-mdd>{{ '%.2f%%'|format(r.max_drawdown * 100) if r.complete else '—' }}</strong></span>
+            </div>
+            <div class="pk-exec-meta">
+                <span>{{ '样本外委托' if execution_scope == 'forward' else '全区间委托' }} <strong>{{ r.execution_stats.filled_orders }}</strong> 笔</span>
+                <span>累计手续费 <strong>{{ '{:,.2f}'.format(r.fees) }}</strong> 元</span>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+
+    <section class="comparison-chart-panel">
+        <div class="pk-panel-head">
+            <h3>成交模拟净值</h3>
+            <span>基准线 1.0000（= 200 万元）</span>
+        </div>
+        <div id="comparison-nav" class="comparison-chart comparison-chart-nav" role="img" aria-label="双策略成交净值对比"></div>
+    </section>
+
+    <div class="pk-subfold-group">
+        {% for key, name in comparisons.items() %}
+        {% set details = replay.strategies[key].details %}
+        <details class="pk-subfold pk-series-{{ key }}" {{ 'open' if execution_scope == 'forward' else '' }}>
+            <summary class="pk-subfold-summary">
+                <span class="pk-subfold-left">
+                    <span class="pk-swatch-dot" aria-hidden="true"></span>
+                    <span>{{ name }}成交明细</span>
+                    <span class="pk-count-badge">{{ details|length }} 日</span>
+                </span>
+                <span class="pk-subfold-hint">展开明细</span>
+            </summary>
+            <div class="comparison-detail-layout pk-table-scroll">
+                <table class="table table-hover table-sm align-middle comparison-detail-table pk-exec-table mb-0" role="table" aria-label="{{ name }}成交明细">
+                    <thead role="rowgroup"><tr role="row">
+                        <th scope="col">交易日</th>
+                        <th scope="col">状态</th>
+                        <th scope="col" class="text-end">目标敞口</th>
+                        <th scope="col">合约</th>
+                        <th scope="col" class="text-end">成交手数</th>
+                        <th scope="col" class="text-end">进场</th>
+                        <th scope="col" class="text-end">退出</th>
+                        <th scope="col" class="text-end">手续费（元）</th>
+                        <th scope="col" class="text-end">当日损益（元）</th>
+                    </tr></thead>
+                    <tbody role="rowgroup">{% for row in details|reverse %}
+                    {% set exp_cls = 'is-long' if row.exposure > 0 else ('is-short' if row.exposure < 0 else 'is-flat') %}
+                    <tr role="row">
+                        <td role="cell" data-label="交易日" class="pk-num">
+                            <strong>{{ fmt_date(row.trade_date) }}</strong>
+                            {% if row.phase == 'forward' %}
+                            <span class="pk-mini-tag d-inline-block ms-1 {{ 'is-verified' if row.verified else 'is-warn' }}">{{ '已盘前留痕' if row.verified else '未留痕' }}</span>
+                            {% endif %}
+                        </td>
+                        <td role="cell" data-label="状态">{{ row.market_state }}</td>
+                        <td role="cell" data-label="目标敞口" class="text-end pk-num">
+                            <span class="pk-pos-tag {{ exp_cls }}">{{ '%+.2f'|format(row.exposure) }}×</span>
+                        </td>
+                        <td role="cell" data-label="合约" class="pk-mono">{{ row.contract or '—' }}</td>
+                        <td role="cell" data-label="成交手数" class="text-end pk-num">{{ row.filled_contracts }}</td>
+                        <td role="cell" data-label="进场" class="text-end pk-num">{{ row.entry_fill if row.entry_fill is not none else '—' }}</td>
+                        <td role="cell" data-label="退出" class="text-end pk-num">{{ row.exit_fill if row.exit_fill is not none else '—' }}</td>
+                        <td role="cell" data-label="手续费（元）" class="text-end pk-num text-body-secondary">{{ '{:,.2f}'.format(row.daily_fee) }}</td>
+                        <td role="cell" data-label="当日损益（元）" class="text-end pk-num pk-ret-cell {{ 'timing-num-pos' if row.daily_pnl is not none and row.daily_pnl > 0 else ('timing-num-neg' if row.daily_pnl is not none and row.daily_pnl < 0 else 'text-body-secondary') }}">{{ '{:+,.2f}'.format(row.daily_pnl) if row.daily_pnl is not none else '—' }}</td>
+                    </tr>
+                    {% endfor %}</tbody>
+                </table>
+            </div>
+        </details>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="text-body-secondary mb-0">等待可用的盘前信号和合约行情。</p>
+    {% endif %}
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='strategy_comparison.js', v=static_version('strategy_comparison.js')) }}"></script>
+<script>renderStrategyComparison({{ comparisons|tojson }}, {{ execution_chart_rows|tojson }}, {{ (none if execution_scope == 'forward' else comparison_release.get('first_trade_date'))|tojson }});</script>
+{% endblock %}

@@ -74,6 +74,31 @@ def finish_status(status, error=None, root=ROOT):
     write_status(status, root)
 
 
+def finish_archive_retry(date, root=ROOT):
+    """Clear this session's archive-only failure after a successful retry."""
+    try:
+        handle = acquire_lock(root)
+    except PipelineBusy:
+        return False
+    with handle:
+        status = read_status(root)
+        same_date = status.get('date') == date or (date.startswith('2026') and status.get('date') == date[4:])
+        waiting_constituents = status.get('stage') == 'waiting_constituents'
+        timer_failure = (status.get('stage') == 'postprocess_failed'
+                         and 'archive_session_inputs(' in (status.get('error') or ''))
+        button_failure = status.get('stage') == 'failed' and status.get('failed_stage') == 'archive_session_inputs'
+        if status.get('running') or not same_date or not (waiting_constituents or timer_failure or button_failure):
+            return False
+        completed_at = now().strftime('%Y-%m-%d %H:%M:%S')
+        status.update(stage='done', error='', finished_at=completed_at, archive_recovered_at=completed_at,
+                      backtest_ok=True, weekly_ok=True, index_ok=True)
+        status.pop('failed_stage', None)
+        status['history'] = [dict(date=status['date'], source='archive_retry', status='success',
+                                  time=completed_at, elapsed=0)] + status.get('history', [])[:19]
+        write_status(status, root)
+        return True
+
+
 def pipeline_status(root=ROOT):
     status = read_status(root)
     if status.get('running'):
@@ -224,7 +249,21 @@ def run_today(date, root=ROOT):
                 raise RuntimeError('今日指数行情暂未更新，请稍后重试。')
             index_service.write_cache(symbol, rows)
         status['index_ok'] = True
+        try:
+            rows = index_service.fetch_index_history_robust('sh000300')
+            if rows and rows[-1]['date'] == date:
+                index_service.write_cache('sh000300', rows)
+            else:
+                print('沪深300行情尚未更新', flush=True)
+        except Exception as exc:
+            print(f'沪深300行情更新失败：{exc}', flush=True)
+        from refresh_constituents import refresh as refresh_constituents
+        refresh_constituents(date)
+        stage('archive_session_inputs')
+        from run_pipeline import archive_session_inputs
+        archive_session_inputs(date)
     except Exception as exc:
+        status['failed_stage'] = status.get('stage')
         print('Today update failed: ' + repr(exc), flush=True)
         error = str(exc) if isinstance(exc, RuntimeError) else '更新任务异常或超时，请稍后重试。'
     finally:

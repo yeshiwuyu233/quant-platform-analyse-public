@@ -10,12 +10,15 @@ import pandas as pd
 import numpy as np
 import re
 
-from data_service import df_to_table, parse_pct, parse_ratio, native_type
-from report_paths import glob_reports, output_report
 try:
-    from . import db_service
+    from .data_service import df_to_table, parse_pct, parse_ratio, native_type
+    from .report_paths import glob_reports, output_report, full_report_date, report_date_prefix
+    from . import db_service, return_adjuster
 except ImportError:
+    from data_service import df_to_table, parse_pct, parse_ratio, native_type
+    from report_paths import glob_reports, output_report, full_report_date, report_date_prefix
     import db_service
+    import return_adjuster
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger(__name__)
@@ -70,7 +73,15 @@ def run_backtest(sheet_yesterday, sheet_today):
     df_yest = df_yest.dropna(subset=['代码', '今日指标'])
     df_today = df_today.dropna(subset=['代码'])
 
-    df_today['今日收益率'] = df_today['指标历史'].apply(extract_ret) / 100
+    raw_returns = df_today['指标历史'].apply(extract_ret) / 100
+    full_today = str(sheet_today).strip()
+    if len(full_today) == 4 and full_today.isdigit():
+        full_today = f"2026{full_today}"
+    adjusted_returns = []
+    for code, raw_ret in zip(df_today['代码'], raw_returns):
+        adj_ret, _, _ = return_adjuster.adjust_return_decimal(full_today, code, None if pd.isna(raw_ret) else float(raw_ret))
+        adjusted_returns.append(np.nan if adj_ret is None else adj_ret)
+    df_today['今日收益率'] = adjusted_returns
     df_today['收益有效'] = df_today['今日收益率'].notna()
     df_today_subset = df_today[['代码', '指标历史', '今日收益率', '准确率', '今日指标']].copy()
 
@@ -101,6 +112,14 @@ def run_backtest(sheet_yesterday, sheet_today):
     target_pool.rename(columns={'准确率': '昨日准确率', '今日指标': '昨日指标'}, inplace=True)
     backtest_df = pd.merge(target_pool, df_today_subset[['代码', '指标历史', '今日收益率']], on='代码', how='left')
     backtest_df['收益状态'] = np.where(backtest_df['今日收益率'].notna(), '有效', '缺失')
+    limit_labels = []
+    for code, name in zip(backtest_df['代码'], backtest_df['全称']):
+        lbl = return_adjuster.get_trade_limit_status(full_today, code)['label']
+        name_s = str(name or '')
+        if 'ST' in name_s.upper() or '退' in name_s:
+            lbl = 'ST/退市' if lbl == '正常' else f'{lbl}、ST/退市'
+        limit_labels.append(lbl)
+    backtest_df['交易限制'] = limit_labels
     backtest_df['回测结果'] = np.select(
         [backtest_df['今日收益率'].isna(), backtest_df['今日收益率'] >= 0],
         ['收益缺失', '成功'],
@@ -199,10 +218,8 @@ def run_backtest(sheet_yesterday, sheet_today):
         not_cold_df = ind_stat[ind_stat['入选数量'] > 1]
         not_cold_inds = not_cold_df['行业名称'].tolist()
         not_cold_count = not_cold_df['入选数量'].sum()
-        top_3_vals = ind_stat['入选数量'].drop_duplicates().nlargest(3)
-        top_3_df = ind_stat[ind_stat['入选数量'].isin(top_3_vals)]
-        top_3_inds = top_3_df['行业名称'].tolist()
-        top3_count = top_3_df['入选数量'].sum()
+        top_3_inds = selected
+        top3_count = ind_stat.loc[ind_stat['行业名称'].isin(selected), '入选数量'].sum()
     else:
         not_cold_inds = []; top_3_inds = []; not_cold_count = 0; top3_count = 0
 
@@ -232,16 +249,16 @@ def run_backtest(sheet_yesterday, sheet_today):
         ('下一日预测达标数', '准确率>0.6指标>1.2')
     ])
     cold_alpha_str = f"{pred_60_ret:.2%}" if not pd.isna(pred_60_ret) else ""
-    data_row = [[f"2026{sheet_today}", col_map[0.8], col_map[1.2], col_map[1.0],
+    data_row = [[sheet_today, col_map[0.8], col_map[1.2], col_map[1.0],
                  nc_str, t3_str, cold_alpha_str, not_cold_count, top3_count,
                  ext_rows[0]['符合数量'], ext_rows[1]['符合数量'], ext_rows[2]['符合数量']]]
     tracking_df = pd.DataFrame(data_row, columns=headers)
 
     # ── JSON 输出 ──
     tracking_dict = {
-        "date_raw": f"2026{sheet_today}",
+        "date_raw": sheet_today,
         "prev_date": sheet_yesterday,
-        "date": f"{sheet_today[:2]}/{sheet_today[2:]}",
+        "date": f"{sheet_today[:4]}/{sheet_today[4:6]}/{sheet_today[6:]}",
         "acc_08_raw": col_map[0.8],
         "acc_12_raw": col_map[1.2],
         "all_raw": col_map[1.0],
@@ -269,8 +286,8 @@ def run_backtest(sheet_yesterday, sheet_today):
     all_pct = parse_pct(all_temp)
     all_s, all_t = parse_ratio(all_temp)
     history_entry = {
-        "date": f"{sheet_today[:2]}/{sheet_today[2:]}",
-        "date_raw": f"2026{sheet_today}",
+        "date": f"{sheet_today[:4]}/{sheet_today[4:6]}/{sheet_today[6:]}",
+        "date_raw": sheet_today,
         "prev_date": sheet_yesterday,
         "acc_08": parse_pct(col_map[0.8]),
         "acc_12": parse_pct(col_map[1.2]),
@@ -331,8 +348,8 @@ def _fix_stale_reports():
 
     fixed = []
     for jf in sorted(glob_reports("*量化复盘报告.json")):
-        curr = os.path.basename(jf)[:4]
-        if not curr.isdigit() or curr not in all_dates:
+        curr = full_report_date(jf)
+        if not curr or curr not in all_dates:
             continue
 
         idx = all_dates.index(curr)
@@ -347,7 +364,7 @@ def _fix_stale_reports():
         except Exception:
             continue
 
-        if stored_prev == expected_prev:
+        if stored_prev == expected_prev or (stored_prev and "2026" + stored_prev == expected_prev):
             continue
 
         log.warning(f"  [{curr}] 发现 stale 回测: prev={stored_prev}, 应为 {expected_prev}，重新生成...")
@@ -362,9 +379,11 @@ def _fix_stale_reports():
     return fixed
 
 def run_single_backtest(date_str, fix_stale=True):
-    """Run backtest for a single date (MMDD format). Returns True on success."""
-    if not re.match(r'^\d{4}$', date_str):
-        log.error("Date must be MMDD format (e.g., 0511)")
+    """Run backtest for one YYYYMMDD date (legacy MMDD means 2026)."""
+    if re.fullmatch(r'\d{4}', date_str):
+        date_str = "2026" + date_str
+    if not re.fullmatch(r'20\d{6}', date_str):
+        log.error("Date must be YYYYMMDD format (e.g., 20270511)")
         return False
 
     dates = db_service.get_market_dates()
@@ -388,8 +407,9 @@ def run_single_backtest(date_str, fix_stale=True):
         log.error(f"Backtest failed for {curr}: {e}")
         return False
 
-    fn_final = output_report(f'{curr}量化复盘报告.xlsx')
-    fn_tmp = output_report(f'.{curr}量化复盘报告.tmp.xlsx')
+    prefix = report_date_prefix(curr)
+    fn_final = output_report(f'{prefix}量化复盘报告.xlsx')
+    fn_tmp = output_report(f'.{prefix}量化复盘报告.tmp.xlsx')
     with pd.ExcelWriter(fn_tmp, engine='openpyxl') as writer:
         result['tracking'].to_excel(writer, sheet_name='0.每日追踪总表')
         result['backtest'].to_excel(writer, sheet_name='1.回测明细(跨日合并)', index=False)
@@ -403,7 +423,7 @@ def run_single_backtest(date_str, fix_stale=True):
     os.replace(fn_tmp, fn_final)
     log.info(f"[OK] {curr}量化复盘报告.xlsx")
 
-    json_path = output_report(f'{curr}量化复盘报告.json')
+    json_path = output_report(f'{prefix}量化复盘报告.json')
     with open(json_path, 'w', encoding='utf-8') as jf:
         json.dump({
             "tracking": result['tracking_dict'],
@@ -417,13 +437,13 @@ def run_single_backtest(date_str, fix_stale=True):
     return True
 
 
-def main():
+def main(force=False):
     dates = db_service.get_market_dates()
 
     existing_reports = set()
     for f in glob_reports('*量化复盘报告*.xlsx'):
-        d = os.path.basename(f)[:4]
-        if d.isdigit():
+        d = full_report_date(f)
+        if d:
             existing_reports.add(d)
 
     log.info(f"Whole Market 共 {len(dates)} 个交易日")
@@ -432,9 +452,10 @@ def main():
     count = 0
     for i in range(1, len(dates)):
         prev, curr = dates[i - 1], dates[i]
-        if curr in existing_reports:
-            json_path = output_report(f'{curr}量化复盘报告.json')
-            legacy_json_path = os.path.join(PROJECT_ROOT, f'{curr}量化复盘报告.json')
+        prefix = report_date_prefix(curr)
+        if not force and curr in existing_reports:
+            json_path = output_report(f'{prefix}量化复盘报告.json')
+            legacy_json_path = os.path.join(PROJECT_ROOT, f'{prefix}量化复盘报告.json')
             if os.path.exists(json_path) or os.path.exists(legacy_json_path):
                 log.info(f"  [{curr}] 已存在，跳过")
                 continue
@@ -445,8 +466,8 @@ def main():
         except Exception as e:
             log.error(f"❌ {e}")
             continue
-        fn_final = output_report(f'{curr}量化复盘报告.xlsx')
-        fn_tmp = output_report(f'.{curr}量化复盘报告.tmp.xlsx')
+        fn_final = output_report(f'{prefix}量化复盘报告.xlsx')
+        fn_tmp = output_report(f'.{prefix}量化复盘报告.tmp.xlsx')
         with pd.ExcelWriter(fn_tmp, engine='openpyxl') as writer:
             result['tracking'].to_excel(writer, sheet_name='0.每日追踪总表')
             result['backtest'].to_excel(writer, sheet_name='1.回测明细(跨日合并)', index=False)
@@ -460,7 +481,7 @@ def main():
         os.replace(fn_tmp, fn_final)
         log.info(f"  [OK] {curr}量化复盘报告.xlsx")
         # ── 同时写 JSON ──
-        json_path = output_report(f'{curr}量化复盘报告.json')
+        json_path = output_report(f'{prefix}量化复盘报告.json')
         with open(json_path, 'w', encoding='utf-8') as jf:
             json.dump({
                 "tracking": result['tracking_dict'],
@@ -481,5 +502,7 @@ if __name__ == "__main__":
         date_str = sys.argv[2]
         success = run_single_backtest(date_str)
         sys.exit(0 if success else 1)
+    elif "--force" in sys.argv[1:]:
+        main(force=True)
     else:
         main()

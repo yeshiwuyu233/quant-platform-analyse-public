@@ -1,30 +1,69 @@
 {% extends "base.html" %}
-{% block page_title %}📊 择时回测{% endblock %}
+{% block page_title %}择时回测{% endblock %}
 {% block content %}
+{% include "_timing_index_picker.html" %}
+
+<details class="timing-note-fold timing-note-banner mb-4">
+    <summary>研究口径与实盘模拟说明</summary>
+    <div class="timing-note-body">
+        <p class="mb-1">本页日频择时曲线按现货指数开盘至收盘涨跌与连续杠杆逐日复利，<strong>每个持仓交易日从净值固定扣除 0.2%</strong>（空仓日不扣，不额外计入基点滑点与期货基差）。股指五日收益已修正为次日开盘起算；股票五日曲线跟踪选股日收盘后的表现（含隔夜）。</p>
+        <p class="mb-0">如需查看固定手数、涨跌停排队与实际资金约束下的模拟流水，可前往<a class="date-link" href="{{ url_for('execution_history', mode='im-daily') }}">IM 日频成交模拟</a>与<a class="date-link" href="{{ url_for('execution_history', mode='stock', group='standard') }}">股票成交模拟</a>。</p>
+    </div>
+</details>
 
 {% if daily_index_prediction %}
-<div class="card mb-4" id="todayIndexPrediction">
-    <div class="card-header"><strong>{{ '下一交易日股指方向' if daily_index_prediction.get('is_forecast') else '今日股指方向' }}</strong></div>
-    <div class="card-body">
-        <div class="d-flex flex-wrap align-items-center gap-3">
-            <span>信号日：{{ daily_index_prediction.signal_date }}</span>
-            <span>交易日：{{ daily_index_prediction.date }}</span>
-            <span>市场状态：{{ daily_index_prediction.state_id }} · {{ daily_index_prediction.market_state }}</span>
-            <span class="badge fs-6 {% if daily_index_prediction.position.startswith('做多') %}text-bg-success{% elif daily_index_prediction.position.startswith('做空') %}text-bg-danger{% else %}text-bg-secondary{% endif %}">{{ daily_index_prediction.position }}</span>
+{% set pdir = 1 if daily_index_prediction.position.startswith('做多') else (-1 if daily_index_prediction.position.startswith('做空') else 0) %}
+<section class="bento-card timing-spotlight mb-4" id="todayIndexPrediction">
+    <div class="bento-card-head flex-wrap">
+        <div>
+            <div class="bento-kicker">全市场原版六状态 · {{ '下一交易日预测' if daily_index_prediction.get('is_forecast') else '今日已触发' }}</div>
+            <h1 class="bento-title">{{ '下一交易日股指方向' if daily_index_prediction.get('is_forecast') else '今日股指方向' }}</h1>
         </div>
-        <p class="small text-body-secondary mt-2 mb-0">合格股票数：{{ daily_index_prediction.gt1_count }}；前日预测准确率：{{ "%.2f"|format(daily_index_prediction.prediction_accuracy) }}%。</p>
+        <span class="timing-signal-dates">{{ daily_index_prediction.signal_date }} → {{ daily_index_prediction.date }}</span>
     </div>
-</div>
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
+        <div class="timing-signal-main">
+            <span class="timing-hero-pill {{ 'is-long' if pdir > 0 else ('is-short' if pdir < 0 else 'is-flat') }}">{{ daily_index_prediction.position }}</span>
+            <div>
+                <div class="timing-signal-state">状态 {{ daily_index_prediction.state_id }} · {{ daily_index_prediction.market_state }}</div>
+                <div class="timing-signal-reason">全市场合格股票 {{ daily_index_prediction.gt1_count }} 只 · 前日预测准确率 {{ "%.2f"|format(daily_index_prediction.prediction_accuracy) }}%</div>
+            </div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{{ url_for('execution_history', mode='im-daily') }}" class="bento-chip-link">IM 成交模拟 →</a>
+            <a href="/history/settings" class="bento-chip-link">策略设置 →</a>
+        </div>
+    </div>
+</section>
 {% endif %}
-<div class="card mb-4" id="marketStateRules">
-    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2"><strong>六种市场状态</strong><span class="small text-body-secondary">{{ '系统默认' if strategy_document.source == 'default' else '个人设置' }} · <a href="/history/settings">策略设置</a></span></div>
-    <div class="card-body pb-2"><p class="small text-body-secondary mb-2">从状态 1 开始，按顺序判断，符合条件就采用该状态。这里的“概率”是信号日已知的前日预测准确率；“合格股票”要求准确率 &gt;60%、今日指标 &gt;1。</p></div>
-    <div class="table-responsive"><table class="table table-dark table-striped table-sm align-middle mb-0">
-        <thead><tr><th>顺序</th><th>市场状态</th><th>判断条件</th><th>股指方向</th></tr></thead>
-        <tbody>{% for rule in strategy_rules %}<tr><td>{{ rule.id }}</td><td>{{ rule.name }}</td><td>{{ rule.condition }}</td><td class="{% if rule.direction > 0 %}text-success{% elif rule.direction < 0 %}text-danger{% else %}text-secondary{% endif %}">{{ rule.position }}</td></tr>{% endfor %}</tbody>
-    </table></div>
-    <details class="card-body py-2 small text-body-secondary"><summary>判断说明</summary><p class="mt-2 mb-1">每一条都在前面的条件不符合时才判断，所以状态 3 排在状态 4～6 前面。概率等于“下行”或“振荡上限”时，算振荡；等于“超涨回调”时，算上行。</p><p class="mb-0">如果没有概率数据，但合格股票少于 {{ strategy_document.config.systemic_count }} 只，仍按状态 3 处理；其他数据不足的情况空仓。历史回测使用你现在的设置，收益未扣除交易成本。</p></details>
-</div>
+
+<details class="bento-card timing-fold-card mb-4" id="marketStateRules">
+    <summary class="timing-fold-summary">
+        <div>
+            <div class="bento-kicker">{{ '系统默认' if strategy_document.source == 'default' else '个人设置' }} · 从状态 1 按顺序匹配</div>
+            <strong class="timing-fold-title">全市场六种市场状态规则</strong>
+        </div>
+        <span class="timing-fold-hint">展开查看规则</span>
+    </summary>
+    <div class="timing-fold-content">
+        <div class="timing-rule-list mb-3">
+            {% for rule in strategy_rules %}
+            <div class="timing-rule-item {{ 'is-long' if rule.direction > 0 else ('is-short' if rule.direction < 0 else 'is-flat') }}">
+                <span class="timing-rule-num">{{ rule.id }}</span>
+                <div class="timing-rule-main">
+                    <div class="timing-rule-name">{{ rule.name }}</div>
+                    <div class="timing-rule-cond">{{ rule.condition }}</div>
+                </div>
+                <span class="timing-dir-pill {{ 'is-long' if rule.direction > 0 else ('is-short' if rule.direction < 0 else 'is-flat') }}">{{ rule.position }}</span>
+            </div>
+            {% endfor %}
+        </div>
+        <div class="small text-body-secondary">
+            <p class="mb-1">这里的“概率”是信号日已知的前日预测准确率；“合格股票”要求准确率 &gt;60%、今日指标 &gt;1。每一条都在前面条件不符合时才判断，状态 3 排在状态 4～6 前面；概率等于“下行”或“振荡上限”时算振荡，等于“超涨回调”时算上行。</p>
+            <p class="mb-0">若无概率数据但合格股票少于 {{ strategy_document.config.systemic_count }} 只，仍按状态 3 处理；其余数据不足时空仓。可前往<a class="date-link" href="/history/settings">策略设置</a>调整阈值或杠杆。</p>
+        </div>
+    </div>
+</details>
 {% if weekly_details or daily_index_details %}
 {% set initial_strategy_mode = 'daily' if daily_index_details else 'weekly' %}
 <div class="card mb-3">
@@ -51,13 +90,13 @@
             <div class="card-body">
                 <p class="small text-body-secondary mb-1">各条曲线的选股方法：</p>
                 <ol class="small text-body-secondary mb-2 ps-3">
-                    <li><strong class="text-light">前三行业（每日）</strong>：每天选合格股票最多的前三个行业，买入其中的合格股票，不限制合格股票总数，也不看前日预测准确率。</li>
-                    <li><strong class="text-light">前三行业（≥60）</strong>：同样买入前三行业股票，但当天合格股票总数至少要有 60 只，否则空仓。</li>
-                    <li><strong class="text-light">股指择时（状态仓位）</strong>：按上面的六种状态决定做多、做空或空仓，仓位使用你设置的比例。</li>
-                    <li><strong class="text-light">前三行业择时（100%）</strong>：同样按六种状态判断。做多时买满前三行业股票，其他情况空仓；收益与股指策略分开计算。</li>
-                    <li><strong class="text-light">冷门行业</strong>：只买行业内没有其他合格股的股票。</li>
-                    <li><strong class="text-light">标准&gt;1</strong>：买入全部合格股票，不筛行业，不限制合格股票总数，也不看前日预测准确率。</li>
-                    <li><strong class="text-light">中证1000</strong>：用指数收盘价计算收益，作为对照。开仓和持有方式与其他曲线相同。</li>
+                    <li><strong>前三行业（每日）</strong>：每天选合格股票最多的前三个行业，买入其中的合格股票，不限制合格股票总数，也不看前日预测准确率。</li>
+                    <li><strong>前三行业（≥60）</strong>：同样买入前三行业股票，但当天合格股票总数至少要有 60 只，否则空仓。</li>
+                    <li><strong>股指择时（状态仓位）</strong>：按上面的六种状态决定做多、做空或空仓，仓位使用你设置的比例。</li>
+                    <li><strong>前三行业择时（100%）</strong>：同样按六种状态判断。做多时买满前三行业股票，其他情况空仓；收益与股指策略分开计算。</li>
+                    <li><strong>冷门行业</strong>：只买行业内没有其他合格股的股票。</li>
+                    <li><strong>标准&gt;1</strong>：买入全部合格股票，不筛行业，不限制合格股票总数，也不看前日预测准确率。</li>
+                    <li><strong>中证1000</strong>：用指数收盘价计算收益，作为对照。开仓和持有方式与其他曲线相同。</li>
                 </ol>
                 <p class="small text-body-secondary mb-2">每天用账户净值的 20% 开一笔新仓，持有五个交易日。每条曲线单独计算，浅红底纹标出股指做空的信号日。</p><details class="small text-body-secondary mb-2"><summary>计算说明</summary><p class="mt-2 mb-1">股指仓位和股票的 100% 仓位，都是指这笔新仓中的比例。前三行业如果第三名并列，会选入所有并列行业。</p><p class="mb-1">横轴是信号日，每个净值点表示该信号五日后账户的净值。浅红底纹只表示这个信号做空，不表示净值点当天账户整体做空。</p><p class="mb-0">股指收益按中证1000指数估算，未扣除交易成本，也未考虑期现基差和换月。选择日期只改变显示范围，净值仍从回测首日计算。</p></details>
                 <div id="weeklyStrategyNavChart" style="height:400px;"></div>
@@ -145,7 +184,7 @@
         <div class="card">
             <div class="card-header"><strong>日频股指收益</strong></div>
             <div class="card-body">
-                <p class="small text-body-secondary mb-2">用上一交易日的数据决定今天的方向和仓位，按中证1000当天开盘到收盘的涨跌计算收益。</p><details class="small text-body-secondary mb-2"><summary>计算说明</summary><p class="mt-2 mb-1">实际敞口 = 股指仓位 × {{ "%g"|format(strategy_document.config.daily_leverage) }} 倍杠杆。净值从 1 开始计算，收益与礼拜攻势分开。</p><p class="mb-0">股指收益按现货指数估算，未扣除交易成本，也未考虑滑点和期现基差。选择日期只改变显示范围，净值仍从回测首日计算。</p></details>
+                <p class="small text-body-secondary mb-2">用上一交易日的数据决定今天的方向和仓位，按中证1000当天开盘到收盘的涨跌计算收益，每个持仓交易日从净值固定扣除 0.2%。</p><details class="small text-body-secondary mb-2"><summary>计算说明</summary><p class="mt-2 mb-1">实际敞口 = 股指仓位 × {{ "%g"|format(strategy_document.config.daily_leverage) }} 倍杠杆，持仓交易日固定扣除 0.2% 净值作为综合交易成本（空仓日不扣）。净值从 1 开始计算，收益与礼拜攻势分开。</p><p class="mb-0">不再额外叠加滑点、基点与期现基差。选择日期只改变显示范围，净值仍从回测首日计算。</p></details>
                 <div id="dailyIndexStrategyNavChart" style="height:380px;"></div>
                 <div id="dailyIndexStrategyDrawdownChart" style="height:280px;"></div>
             </div>

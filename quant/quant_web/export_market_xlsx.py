@@ -5,9 +5,11 @@ import fcntl
 import json
 import os
 import time
+import zipfile
 from pathlib import Path
 
 import openpyxl
+from openpyxl.utils import get_column_letter
 import pandas as pd
 
 try:
@@ -56,7 +58,11 @@ def _validate_workbook(
                 raise ValueError(
                     "exported workbook columns do not match market schema"
                 )
-            actual_rows = latest_sheet.max_row - 1
+            actual_rows = (
+                latest_sheet.max_row - 1
+                if latest_sheet.max_row is not None
+                else sum(1 for _ in latest_sheet.iter_rows(min_row=2, values_only=True))
+            )
             if actual_rows != latest_rows:
                 raise ValueError(
                     "exported latest row count mismatch: "
@@ -64,6 +70,32 @@ def _validate_workbook(
                 )
         finally:
             workbook.close()
+
+
+def _inject_dimensions(xlsx_path: Path, dims: list[tuple[int, int]]) -> None:
+    """Insert <dimension ref="A1:..."/> into openpyxl write_only sheet XMLs."""
+    patched = xlsx_path.with_suffix(xlsx_path.suffix + ".dim")
+    dim_map = {
+        f"xl/worksheets/sheet{idx}.xml": f'<dimension ref="A1:{get_column_letter(cols)}{rows}"/>'
+        for idx, (rows, cols) in enumerate(dims, 1)
+        if rows > 0 and cols > 0
+    }
+    try:
+        with zipfile.ZipFile(xlsx_path, "r") as zin, zipfile.ZipFile(
+            patched, "w", compression=zipfile.ZIP_DEFLATED
+        ) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                dim_tag = dim_map.get(item.filename)
+                if dim_tag and b"<dimension " not in data[:512]:
+                    marker = b"<sheetData>"
+                    pos = data.find(marker)
+                    if pos != -1:
+                        data = data[:pos] + dim_tag.encode("utf-8") + data[pos:]
+                zout.writestr(item, data)
+        os.replace(patched, xlsx_path)
+    finally:
+        patched.unlink(missing_ok=True)
 
 
 def export_workbook(
@@ -86,35 +118,41 @@ def export_workbook(
             return {"error": "export already running"}
 
         try:
-            with market_store.market_read_session(
-                root, lock_path=_market_lock_path(root)
-            ) as reader:
-                full_dates = reader.list_full_dates()
-                if not full_dates:
-                    raise ValueError("no market snapshots to export")
-
-                sheet_names = [full_date[4:] for full_date in full_dates]
-                if len(sheet_names) != len(set(sheet_names)):
-                    raise ValueError(
-                        "duplicate MMDD sheet name across snapshot years"
-                    )
-                frames = [
-                    (full_date, reader.read_snapshot(full_date))
-                    for full_date in full_dates
-                ]
-
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            with pd.ExcelWriter(temp_path, engine="openpyxl") as writer:
-                for full_date, frame in frames:
-                    frame.to_excel(
-                        writer, sheet_name=full_date[4:], index=False
-                    )
+            workbook = openpyxl.Workbook(write_only=True)
+            latest_rows = 0
+            sheet_dims: list[tuple[int, int]] = []
+            try:
+                with market_store.market_read_session(
+                    root, lock_path=_market_lock_path(root)
+                ) as reader:
+                    full_dates = reader.list_full_dates()
+                    if not full_dates:
+                        raise ValueError("no market snapshots to export")
 
-            latest_rows = len(frames[-1][1])
+                    sheet_names = [full_date[4:] for full_date in full_dates]
+                    if len(sheet_names) != len(set(sheet_names)):
+                        raise ValueError(
+                            "duplicate MMDD sheet name across snapshot years"
+                        )
+
+                    for full_date in full_dates:
+                        frame = reader.read_snapshot(full_date)
+                        ws = workbook.create_sheet(title=full_date[4:])
+                        ws.append(list(frame.columns))
+                        for row in frame.itertuples(index=False, name=None):
+                            ws.append([None if pd.isna(v) else v for v in row])
+                        latest_rows = len(frame)
+                        sheet_dims.append((latest_rows + 1, len(frame.columns)))
+                workbook.save(temp_path)
+            finally:
+                workbook.close()
+
+            _inject_dimensions(temp_path, sheet_dims)
             _validate_workbook(temp_path, sheet_names, latest_rows)
             os.replace(temp_path, output_path)
             return {
-                "sheets": len(frames),
+                "sheets": len(full_dates),
                 "latest": full_dates[-1],
                 "rows": latest_rows,
                 "elapsed": time.monotonic() - started,

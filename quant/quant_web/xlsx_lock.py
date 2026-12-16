@@ -1,4 +1,4 @@
-# /root/sop/xlsx_lock.py
+# xlsx_lock.py
 """xlsx 文件锁 — 所有读写操作必须通过此类。"""
 import fcntl
 import os

@@ -20,12 +20,13 @@ import numpy as np
 import re
 
 from data_service import df_to_table
-from report_paths import glob_reports, output_report, resolve_report
+from report_paths import glob_reports, output_report, resolve_report, full_report_date, report_date_prefix
 
 try:
-    from . import db_service
+    from . import db_service, return_adjuster
 except ImportError:
     import db_service
+    import return_adjuster
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger(__name__)
@@ -62,11 +63,17 @@ def _prepare_df(df):
 
 
 def _compute_cumulative(daily_returns):
-    """给定单日收益列表 [r1, r2, ...]，返回累计收益 [cum1, cum2, ...] 每个都是 float。"""
+    """给定单日收益列表 [r1, r2, ...]，返回累计收益 [cum1, cum2, ...] 每个都是 float。
+
+    若中间任一交易日收益缺失（None/NaN），则从该日起后续累计收益均为 NaN，
+    避免把缺失中间交易日的残缺路径误算作完整 N 日累计回报。
+    """
     cum_list = []
     cum = 1.0
+    broken = False
     for r in daily_returns:
-        if r is None or (isinstance(r, float) and np.isnan(r)):
+        if broken or r is None or (isinstance(r, float) and np.isnan(r)):
+            broken = True
             cum_list.append(np.nan)
         else:
             cum *= (1 + r)
@@ -123,10 +130,16 @@ def _read_future_returns(all_dates, start_idx, codes):
         if df_f is None:
             continue
         ret_map = {}
+        full_fd = str(fd).strip()
+        if len(full_fd) == 4 and full_fd.isdigit():
+            full_fd = f"2026{full_fd}"
         for _, row in df_f.iterrows():
             r = _get_last_return(row.get("指标历史"))
-            if not np.isnan(r):
-                ret_map[row["代码"]] = r
+            adj_r, _, _ = return_adjuster.adjust_return_decimal(
+                full_fd, row["代码"], None if np.isnan(r) else float(r)
+            )
+            if adj_r is not None and not np.isnan(adj_r):
+                ret_map[row["代码"]] = adj_r
 
         for code in codes:
             daily_map.setdefault(code, [None] * n_available)
@@ -189,8 +202,13 @@ def _build_detail_and_summary(pool_df, daily_map, n_available):
                     row[f"T+{i+1}回报"] = f"{r*100:+.2f}%"
                 else:
                     row[f"T+{i+1}回报"] = "待更新"
-            valid_cum = [c for c in cum if not np.isnan(c)]
-            row["累计回报%"] = f"{valid_cum[-1]*100:+.2f}%" if valid_cum else "待更新"
+            target_idx = min(n_available, HOLD_DAYS) - 1
+            if target_idx >= 0 and not np.isnan(cum[target_idx]):
+                row["累计回报%"] = f"{cum[target_idx]*100:+.2f}%"
+            elif n_available >= HOLD_DAYS:
+                row["累计回报%"] = "缺日未计"
+            else:
+                row["累计回报%"] = "待更新"
             for i in range(HOLD_DAYS):
                 row[f"T{i+1}_cum"] = cum[i] if i < len(cum) else np.nan
 
@@ -329,8 +347,13 @@ def _build_top_industry_weekly(all_pool, ind_counts, daily_map, n_available):
                     row[f"T+{i+1}回报"] = f"{r*100:+.2f}%"
                 else:
                     row[f"T+{i+1}回报"] = "待更新"
-            valid_cum = [c for c in cum if not np.isnan(c)]
-            row["累计回报%"] = f"{valid_cum[-1]*100:+.2f}%" if valid_cum else "待更新"
+            target_idx = min(n_available, HOLD_DAYS) - 1
+            if target_idx >= 0 and not np.isnan(cum[target_idx]):
+                row["累计回报%"] = f"{cum[target_idx]*100:+.2f}%"
+            elif n_available >= HOLD_DAYS:
+                row["累计回报%"] = "缺日未计"
+            else:
+                row["累计回报%"] = "待更新"
             for i in range(HOLD_DAYS):
                 row[f"T{i+1}_cum"] = cum[i] if i < len(cum) else np.nan
             rows.append(row)
@@ -420,8 +443,13 @@ def _build_cold_industry_weekly(cold_pool, daily_map, n_available):
                     row[f"T+{i+1}回报"] = f"{r*100:+.2f}%"
                 else:
                     row[f"T+{i+1}回报"] = "待更新"
-            valid_cum = [c for c in cum if not np.isnan(c)]
-            row["累计回报%"] = f"{valid_cum[-1]*100:+.2f}%" if valid_cum else "待更新"
+            target_idx = min(n_available, HOLD_DAYS) - 1
+            if target_idx >= 0 and not np.isnan(cum[target_idx]):
+                row["累计回报%"] = f"{cum[target_idx]*100:+.2f}%"
+            elif n_available >= HOLD_DAYS:
+                row["累计回报%"] = "缺日未计"
+            else:
+                row["累计回报%"] = "待更新"
             for i in range(HOLD_DAYS):
                 row[f"T{i+1}_cum"] = cum[i] if i < len(cum) else np.nan
             rows.append(row)
@@ -586,13 +614,14 @@ def generate_weekly_report(sheet_name, all_dates, current_idx):
     }
 
     # ── 写 JSON ──
-    json_path = output_report(f"{sheet_name}的选股策略礼拜攻势.json")
+    prefix = report_date_prefix(sheet_name)
+    json_path = output_report(f"{prefix}的选股策略礼拜攻势.json")
     with open(json_path, 'w', encoding='utf-8') as jf:
         json.dump(report, jf, ensure_ascii=False, indent=2)
 
     # ── 写 Excel ──
-    output_fn = output_report(f"{sheet_name}的选股策略礼拜攻势.xlsx")
-    output_fn_tmp = output_report(f".{sheet_name}的选股策略礼拜攻势.tmp.xlsx")
+    output_fn = output_report(f"{prefix}的选股策略礼拜攻势.xlsx")
+    output_fn_tmp = output_report(f".{prefix}的选股策略礼拜攻势.tmp.xlsx")
     with pd.ExcelWriter(output_fn_tmp, engine="openpyxl") as writer:
         _write_excel_sheets(writer, std_pools, std_summary)
         _write_excel_sheets(writer, cold_pools, cold_summary, suffix="_冷门")
@@ -605,9 +634,8 @@ def _build_weekly_trend_cache():
     """从所有礼拜攻势 JSON 中提取趋势数据，写入单个缓存文件。"""
     records = []
     for f in sorted(glob_reports("*的选股策略礼拜攻势.json")):
-        base = os.path.basename(f)
-        mmdd = base[:4]
-        if not mmdd.isdigit():
+        full_date = full_report_date(f)
+        if not full_date:
             continue
         try:
             with open(f, 'r', encoding='utf-8') as jf:
@@ -621,8 +649,8 @@ def _build_weekly_trend_cache():
         if not std_summary:
             continue
 
-        label = f"{mmdd[:2]}/{mmdd[2:]}"
-        record = {"date": label, "date_raw": mmdd}
+        label = f"{full_date[:4]}/{full_date[4:6]}/{full_date[6:]}"
+        record = {"date": label, "date_raw": full_date}
         for row in std_summary:
             group = row.get("策略分组", "")
             suffix = group.replace("指标大于", "gt_").replace(".", "_")
@@ -658,16 +686,18 @@ def _build_weekly_trend_cache():
 
 def run_incremental_weekly(date_str):
     """Run weekly reports for a single date + refresh previous 5 days. Returns True on success."""
-    if not re.match(r'^\d{4}$', date_str):
-        log.error("Date must be MMDD format (e.g., 0511)")
+    if re.fullmatch(r'\d{4}', date_str):
+        date_str = "2026" + date_str
+    if not re.fullmatch(r'20\d{6}', date_str):
+        log.error("Date must be YYYYMMDD format (e.g., 20270511)")
         return False
 
     all_dates = db_service.get_market_dates()
 
     backtest_dates = set()
     for f in glob_reports("*量化复盘报告.xlsx"):
-        d = os.path.basename(f)[:4]
-        if d.isdigit():
+        d = full_report_date(f)
+        if d:
             backtest_dates.add(d)
     dates = [d for d in all_dates if d in backtest_dates]
 
@@ -699,22 +729,21 @@ def run_incremental_weekly(date_str):
     return count > 0
 
 
-def main():
+def main(force=False):
     dates = db_service.get_market_dates()
 
     # 只对已有回测报告的日期生成礼拜攻势（过滤参考数据 sheet）
     backtest_dates = set()
     for f in glob_reports("*量化复盘报告.xlsx"):
-        d = os.path.basename(f)[:4]
-        if d.isdigit():
+        d = full_report_date(f)
+        if d:
             backtest_dates.add(d)
     dates = [d for d in dates if d in backtest_dates]
 
     existing = set()
     for f in glob_reports("*的选股策略礼拜攻势.xlsx"):
-        base = os.path.basename(f)
-        d = base[:4]
-        if d.isdigit():
+        d = full_report_date(f)
+        if d:
             existing.add(d)
 
     log.info(f"回测报告共 {len(backtest_dates)} 个交易日")
@@ -722,10 +751,10 @@ def main():
 
     count = 0
     for i, d in enumerate(dates):
-        json_path = resolve_report(f'{d}的选股策略礼拜攻势.json')
+        json_path = resolve_report(f'{report_date_prefix(d)}的选股策略礼拜攻势.json')
 
         # 检查已有报告是否需要更新（n_available < 5 表示新交易日到齐了）
-        if d in existing and os.path.exists(json_path):
+        if not force and d in existing and os.path.exists(json_path):
             try:
                 with open(json_path, 'r', encoding='utf-8') as jf:
                     old = json.load(jf)
@@ -755,5 +784,7 @@ if __name__ == "__main__":
         date_str = sys.argv[2]
         success = run_incremental_weekly(date_str)
         sys.exit(0 if success else 1)
+    elif "--force" in sys.argv[1:]:
+        main(force=True)
     else:
         main()
